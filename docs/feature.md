@@ -634,6 +634,49 @@ http_proxy_ip=10.255.255.254 http_proxy_port=18081 web_port=18083 ./nps
 同机有 nginx 时请把 `http_proxy_port`、`https_proxy_port` 留空，由 nginx 反代 `web_port`，
 详见 `README_zh.md`「与 Nginx 共存」。
 
+## 升级后页面显示 Missing language string（0.32.1 已修）
+
+升级后打开后台，部分文字会原样显示成报错串，例如：
+
+```text
+Missing language string "word-vpnonline"
+Missing language string "page-listftp"
+```
+
+两个独立原因：
+
+- **静态文件被浏览器缓存**。beego 的 `/static/*` 响应没有 `Cache-Control`，浏览器按启发式规则
+  自定有效期，升级后仍用旧的 `languages.xml`，新增词条自然取不到。
+- **`page-listftp` 这类 key 从来没定义过**。`views/index/list.html` 的标题是脚本拼出来的：
+
+  ```js
+  $('#langtag').attr('langtag','page-list' + name.replace(/:.*/,""))
+  ```
+
+  `name` 来自控制器的 `SetInfo`，FTP 隧道页是 `ftp`、域名解析页是 `host`，但
+  `languages.xml` 里只有 `page-listtcp` / `page-listudp` / `page-listhttpproxy` 等，
+  漏了 `page-listftp` 与 `page-listhost`。
+
+修法：
+
+- `web/routers/router.go`：给 `/static/` 加 `Cache-Control: no-cache`。过滤器必须挂在
+  `beego.BeforeStatic` 上——beego 在 `BeforeRouter` 之前就把静态文件交给 `serverStaticRouter`
+  处理了，挂在 `BeforeRouter` 上对静态文件完全不执行（这一点已用响应头实测确认）。
+- `web/static/js/language.js`：请求 `languages.xml` 时带 `cache: false`，jQuery 会加时间戳。
+- `languages.xml`：补 `page-listftp`、`page-listhost`。
+- `web/controllers/langtag_test.go`：静态校验模版里的 `langtag` 都已在 xml 里定义；
+  另按 `IndexController` 中渲染 `index/list` 的 `SetInfo` 反推 `page-list<name>`，
+  这类运行期拼出来的 key 也能被测试抓到。
+
+验证（真实进程 + 浏览器）：
+
+```text
+GET /static/page/languages.xml  -> Cache-Control: no-cache
+/index/ftp                      -> FTP 隧道列表   （原来 Missing language string "page-listftp"）
+/index/host                     -> 域名解析列表   （原来 Missing language string "page-listhost"）
+/vpn/index、/vpn/clients        -> 中英文均无 Missing
+```
+
 
 
 

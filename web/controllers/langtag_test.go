@@ -1,0 +1,153 @@
+package controllers
+
+// views 里写的 langtag 必须都在 languages.xml 里定义，否则页面会原样显示
+// Missing language string "xxx"。加新页面时最容易漏这一步，这里静态校一遍。
+
+import (
+	"encoding/xml"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+var langtagPattern = regexp.MustCompile(`langtag=("([^"]*)"|'([^']*)')`)
+
+type langFile struct {
+	Application string `xml:"application"`
+	Langs       []struct {
+		Id string `xml:"id,attr"`
+	} `xml:"lang"`
+}
+
+// 顶层这几个节点由 xml2json 直接当 key，视图里也会引用（如 langtag="application"）
+var langBuiltinKeys = []string{"application", "default", "languages", "charts"}
+
+func TestViewLangTagsDefined(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "static", "page", "languages.xml"))
+	if err != nil {
+		t.Fatalf("read languages.xml: %v", err)
+	}
+	var doc langFile
+	if err := xml.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("parse languages.xml: %v", err)
+	}
+
+	defined := make(map[string]bool, len(doc.Langs)+len(langBuiltinKeys))
+	for _, key := range langBuiltinKeys {
+		defined[key] = true
+	}
+	for _, l := range doc.Langs {
+		if l.Id != "" {
+			defined[strings.ToLower(l.Id)] = true
+		}
+	}
+	if len(doc.Langs) == 0 {
+		t.Fatal("no <lang id=...> found in languages.xml")
+	}
+
+	missing := map[string]string{}
+	used := 0
+	err = filepath.WalkDir(filepath.Join("..", "views"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".html") {
+			return nil
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, m := range langtagPattern.FindAllStringSubmatch(string(body), -1) {
+			key := m[2]
+			if key == "" {
+				key = m[3]
+			}
+			// 模板变量与脚本里拼接的 key（word-' + row.Cnf.Compress + '）运行期才成
+			// 形，静态检查没有意义
+			if key == "" || strings.ContainsAny(key, "{{}+") || strings.Contains(key, "'") {
+				continue
+			}
+			used++
+			if !defined[strings.ToLower(key)] {
+				missing[key] = filepath.ToSlash(path)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk views: %v", err)
+	}
+	if used == 0 {
+		t.Fatal("no langtag found in views, check the pattern")
+	}
+
+	for key, file := range missing {
+		t.Errorf("langtag %q in %s has no <lang id=%q> in languages.xml", key, file, key)
+	}
+}
+
+// 隧道列表页的标题由 index/list.html 用 JS 拼出来：page-list + 去掉空白后的
+// SetInfo 名字（冒号前那段）。这种 key 在模版里搜不到，只能按控制器反推，
+// 漏一个页面上就会显示 Missing language string "page-listxxx"。
+func TestTunnelListPageLangKeys(t *testing.T) {
+	defined := readLangIDs(t)
+
+	src, err := os.ReadFile("index.go")
+	if err != nil {
+		t.Fatalf("read index.go: %v", err)
+	}
+	setInfo := regexp.MustCompile(`s\.SetInfo\("([^"]*)"`)
+	checked := 0
+	for _, fn := range strings.Split(string(src), "func (s *IndexController)")[1:] {
+		if !strings.Contains(fn, `s.display("index/list")`) {
+			continue
+		}
+		m := setInfo.FindStringSubmatch(fn)
+		if m == nil {
+			t.Errorf("index/list 页面没有 SetInfo，标题会取不到语言串：%s", firstLine(fn))
+			continue
+		}
+		name := strings.Join(strings.Fields(m[1]), "")
+		if i := strings.IndexByte(name, ':'); i >= 0 {
+			name = name[:i]
+		}
+		key := "page-list" + strings.ToLower(name)
+		checked++
+		if !defined[key] {
+			t.Errorf("SetInfo(%q) 渲染 index/list，但 languages.xml 里没有 <lang id=%q>", m[1], key)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("没有扫到任何 index/list 页面，检查 index.go 的写法")
+	}
+}
+
+func readLangIDs(t *testing.T) map[string]bool {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "static", "page", "languages.xml"))
+	if err != nil {
+		t.Fatalf("read languages.xml: %v", err)
+	}
+	var doc langFile
+	if err := xml.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("parse languages.xml: %v", err)
+	}
+	ids := make(map[string]bool, len(doc.Langs))
+	for _, l := range doc.Langs {
+		if l.Id != "" {
+			ids[strings.ToLower(l.Id)] = true
+		}
+	}
+	return ids
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return strings.TrimSpace(s[:i])
+	}
+	return strings.TrimSpace(s)
+}

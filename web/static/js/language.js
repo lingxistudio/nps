@@ -61,6 +61,9 @@
 			type: 'GET',
 			url: window.nps.web_base_url + '/static/page/languages.xml',
 			dataType: 'xml',
+			// 浏览器会缓存这份语言文件，升级后新增的 langtag 命中旧缓存就会显示
+			// Missing language string；cache:false 让 jQuery 每次带上时间戳。
+			cache: false,
 			success: function (xml) {
 				languages['content'] = xml2json($(xml).children())['content'];
 				languages['menu'] = languages['content']['languages'];

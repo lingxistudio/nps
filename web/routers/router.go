@@ -5,7 +5,18 @@ import (
 
 	"ehang.io/nps/web/controllers"
 	"github.com/astaxie/beego"
+	"github.com/astaxie/beego/context"
 )
+
+// noCacheStatic 让 /static/ 下的文件每次都带 If-Modified-Since 回源。
+// beego 的静态文件响应没有 Cache-Control，浏览器会按启发式规则自己定有效期，
+// 于是升级后页面还在用旧的 languages.xml：新增的 langtag 会原样显示成
+// Missing language string "xxx"，用户只能强刷才恢复。
+func noCacheStatic(ctx *context.Context) {
+	if strings.Contains(ctx.Request.URL.Path, "/static/") {
+		ctx.Output.Header("Cache-Control", "no-cache")
+	}
+}
 
 // vpnAccountWrites 是 VPN 账号的写操作路径。beego 的 AutoRouter 会把
 // AccountSave 直接映射成 /vpn/accountsave，地址挤在一起不好读，
@@ -18,6 +29,9 @@ var vpnAccountWrites = [][2]string{
 }
 
 func Init() {
+	// beego 在 BeforeRouter 之前就把 /static/ 交给 serverStaticRouter 了，
+	// 所以这个头必须挂在 BeforeStatic 上，否则对静态文件完全不执行。
+	beego.InsertFilter("/*", beego.BeforeStatic, noCacheStatic)
 	// REST API 固定挂在 /api/v1，脚本与 CI 不受 web_base_url 影响；
 	// 反向代理到子路径部署时，再额外挂一份到 web_base_url 下面。
 	beego.AddNamespace(apiNamespace("/api/v1"))

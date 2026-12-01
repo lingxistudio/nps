@@ -96,6 +96,14 @@
 		<zh-CN>TCP 隧道列表</zh-CN>
 		<en-US>TCP list</en-US>
 	</lang>
+	<lang id="page-listhost">
+		<zh-CN>域名解析列表</zh-CN>
+		<en-US>Host list</en-US>
+	</lang>
+	<lang id="page-listftp">
+		<zh-CN>FTP 隧道列表</zh-CN>
+		<en-US>FTP list</en-US>
+	</lang>
 	<lang id="page-listudp">
 		<zh-CN>UDP 隧道列表</zh-CN>
 		<en-US>UDP list</en-US>
