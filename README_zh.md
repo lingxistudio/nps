@@ -246,7 +246,16 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/tunnels \
 客户端侧用任意标准 SS 客户端连 `服务端IP:8388`，加密方式与密码同上即可访问内网。
 
 ### VPN 服务端（PPTP / L2TP / IPsec / IKEv2 / SSTP）
-`nps` 仍然不实现 VPN 协议栈——GRE 与原生 ESP 既不是 TCP 也不是 UDP，隧道里没有能装下它们的封装——但它能算清每个协议该怎么落地，并把服务端配置生成出来：
+`nps` 仍然不实现 VPN 协议栈——GRE 与原生 ESP 既不是 TCP 也不是 UDP，隧道里没有能装下它们的封装——但它能算清每个协议该怎么落地，并把服务端配置生成出来。
+
+后台入口：**穿透管理 → VPN 服务**，分四页：
+
+| 页 | 用途 |
+| --- | --- |
+| 概览 | 在线客户端、启用账号、会话流量，以及协议承载矩阵 |
+| 账号管理 | 多账号增删改：可只给某个协议用，可停用，可改密码 |
+| 在线客户端 | 谁在线、从哪个地址来、分到哪个地址、连了多久、上下行与速率 |
+| 部署计划 | 选协议填参数，出隧道清单、服务端配置、会话上报脚本与操作步骤 |
 
 | 协议 | 数据面 | 承载方式 | 服务端实现 |
 | --- | --- | --- | --- |
@@ -256,22 +265,43 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/tunnels \
 | `pptp` | GRE（IP 协议 47） | 无法透传，边界机终结 | accel-pppd |
 | `ipsec` | 原生 ESP（IP 协议 50） | 无法透传，边界机终结 | strongSwan |
 
-两个接口：
+账号存在 `conf/vpn_accounts.json`（`0600`），密码只进不出：页面与接口都只显示「已设置」，不会回显明文。账号可以限定协议（留空表示全部协议通吃），停用后生成配置时不再带上它。
 
 ```bash
+# 加账号（也可以直接在后台「账号管理」里点）
+curl -s -X POST http://127.0.0.1:8080/api/v1/vpn/accounts \
+  -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
+  -d '{"name":"alice","password":"Passw0rd!","remark":"笔记本"}'
+
 # 每个协议的端口要求与限制说明
 curl -s -H "Authorization: Bearer $API_KEY" http://127.0.0.1:8080/api/v1/vpn/protocols
 
-# 生成 SSTP 部署计划：隧道清单 + accel-ppp.conf + 操作步骤 + 提示
+# 生成 SSTP 部署计划：隧道清单 + accel-ppp.conf + 上报脚本 + 操作步骤 + 提示
+# users 留空则自动用账号管理里对该协议有效的账号
 curl -s -X POST http://127.0.0.1:8080/api/v1/vpn/plan \
   -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
   -d '{"protocol":"sstp","public_host":"vpn.example.com","target":"192.168.1.10:443",
-       "pool":"192.168.100.0/24","users":[{"name":"alice","password":"s3cret"}]}'
+       "pool":"192.168.100.0/24","report_url":"http://nps.example.com:8080",
+       "report_key":"'"$API_KEY"'"}'
 ```
 
 返回的 `tunnels` 是要在 `nps` 上建的映射，`files` 是可直接落盘的配置文本，`steps` 是命令与顺序，`warnings` 列出容易踩的坑。接口只计算、不落盘也不启动进程：写 `/etc` 和重启服务需要 root，交给部署脚本更合适。
 
-三个最常踩的坑：
+#### 在线客户端与流量是怎么来的
+
+PPP 会话在边界机的 accel-pppd 里，`nps` 看不到，所以由 accel-pppd 的 `ip-up` / `ip-down` 脚本把数据报回来：
+
+1. 部署计划会额外生成 `/usr/local/bin/nps-vpn-up.sh` 与 `nps-vpn-down.sh`，`[ppp]` 段的 `ip-up` / `ip-down` 已经指向它们。
+2. 上线脚本 fork 到后台后立刻退出（accel-pppd 等它返回才继续建会话），之后每 30 秒读一次 `/sys/class/net/<iface>/statistics/{rx,tx}_bytes`，POST 到 `/api/v1/vpn/sessions`。
+3. 下线脚本报一次 `closed`，这段流量并进账号的累计总计。
+4. 超过 3 分钟没有上报按离线清理，同样结算流量；重复 `closed` 不会重复累加。
+
+落盘后要做的一件事：把脚本里的 `NPS_API` 与 `NPS_KEY` 改成边界机能访问到的地址和后台「鉴权与 API」里生成的 `api_key`。不改的话会话上报会 401，后台在线数一直是 0。
+
+strongSwan 没有 `ip-up` 这类钩子，IKEv2/IPsec 的在线客户端需要自己在边界机轮询 `swanctl --list-sas` 后 POST 到同一个接口；部署计划里会给出这条提示。
+
+#### 三个最常踩的坑
+
 - **证书 SAN**：SSTP 与 IKEv2 的证书必须覆盖客户端实际连接的地址，不一致时 Windows 直接报证书无效，不会降级。
 - **PPTP 只放行 1723**：GRE 没有端口，防火墙要按 IP 协议 47 放行，否则「拨号成功但打不开网页」。
 - **IKEv2 只映射 500**：NAT 后面的客户端一定走 NAT-T，缺 4500 就是协商成功、数据不通。

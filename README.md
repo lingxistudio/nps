@@ -161,7 +161,16 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/tunnels \
 ```
 
 ### VPN servers (PPTP / L2TP / IPsec / IKEv2 / SSTP)
-`nps` still is not a VPN protocol stack — GRE and native ESP are neither TCP nor UDP, and a tunnel has no envelope for them — but it does work out how each protocol has to be deployed and generates the server config for you:
+`nps` still is not a VPN protocol stack — GRE and native ESP are neither TCP nor UDP, and a tunnel has no envelope for them — but it does work out how each protocol has to be deployed and generates the server config for you.
+
+Admin entrance: **Tunnel management → VPN services**, in four tabs:
+
+| Tab | Purpose |
+| --- | --- |
+| Overview | online clients, enabled accounts, session traffic, protocol transport matrix |
+| Accounts | add / disable / reset password / delete, optionally scoped to a single protocol |
+| Online clients | who is connected, from which address, which tunnel address, uptime, up/down and rate |
+| Deployment plan | pick a protocol, get tunnels, server config, session report script and steps |
 
 | Protocol | Data plane | How it is carried | Server implementation |
 | --- | --- | --- | --- |
@@ -171,18 +180,40 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/tunnels \
 | `pptp` | GRE (IP protocol 47) | not tunnelable, edge only | accel-pppd |
 | `ipsec` | native ESP (IP protocol 50) | not tunnelable, edge only | strongSwan |
 
+Accounts live in `conf/vpn_accounts.json` (mode `0600`) and passwords never come back out: the page and the API only report "set", never the plaintext.
+
 ```bash
+# add an account (the same can be done in the admin page)
+curl -s -X POST http://127.0.0.1:8080/api/v1/vpn/accounts \
+  -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
+  -d '{"name":"alice","password":"Passw0rd!","remark":"laptop"}'
+
 # ports and limitations of every protocol
 curl -s -H "Authorization: Bearer $API_KEY" http://127.0.0.1:8080/api/v1/vpn/protocols
 
-# deployment plan for SSTP: tunnels + accel-ppp.conf + steps + warnings
+# deployment plan for SSTP: tunnels + accel-ppp.conf + report scripts + steps + warnings
+# an empty users list reuses the accounts that are valid for this protocol
 curl -s -X POST http://127.0.0.1:8080/api/v1/vpn/plan \
   -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
   -d '{"protocol":"sstp","public_host":"vpn.example.com","target":"192.168.1.10:443",
-       "pool":"192.168.100.0/24","users":[{"name":"alice","password":"s3cret"}]}'
+       "pool":"192.168.100.0/24","report_url":"http://nps.example.com:8080",
+       "report_key":"'"$API_KEY"'"}'
 ```
 
 The response carries `tunnels` (mappings to create on `nps`), `files` (config text ready to be written), `steps` (commands in order) and `warnings`. The endpoint only computes: it writes nothing and starts nothing, because touching `/etc` and restarting services needs root and belongs in a deploy script.
+
+#### Where the online clients and traffic come from
+
+PPP sessions live in accel-pppd on the edge host, so nps cannot see them. The `ip-up` / `ip-down` scripts report them back:
+
+1. The plan also generates `/usr/local/bin/nps-vpn-up.sh` and `nps-vpn-down.sh`, and `[ppp]` points `ip-up` / `ip-down` at them.
+2. The up script forks into the background and returns immediately (accel-pppd waits for it before finishing the session), then reports every 30 seconds from `/sys/class/net/<iface>/statistics/{rx,tx}_bytes` to `/api/v1/vpn/sessions`.
+3. The down script reports `closed` once and the flow is folded into the account total.
+4. Sessions silent for more than 3 minutes are cleared as offline and settled the same way; a repeated `closed` is not counted twice.
+
+One thing to do after saving them: point `NPS_API` and `NPS_KEY` inside the scripts at an address the edge host can reach and an `api_key` generated in **Auth & API**. Otherwise reporting gets 401 and the online count stays at 0.
+
+strongSwan has no `ip-up` hook, so IKEv2/IPsec clients have to be polled on the edge host (`swanctl --list-sas`) and POSTed to the same endpoint; the plan says so in its warnings.
 
 - **Certificate SAN**: SSTP and IKEv2 certificates must cover the address the client connects to, otherwise Windows reports an invalid certificate and gives up.
 - **PPTP with only 1723 open**: GRE has no port, so the firewall must allow IP protocol 47 as well, or you get "dial-up succeeded but nothing loads".

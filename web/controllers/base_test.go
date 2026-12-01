@@ -39,6 +39,14 @@ func TestVerifyAuthKeyAcceptsValidSignature(t *testing.T) {
 
 func TestVerifyAuthKeyRejectsBadInput(t *testing.T) {
 	ts := time.Now().Unix()
+	// 改最后一位构造错误签名：直接截断后拼 "0" 在这位本来就是 0 时会造出正确签名，
+	// 测试因此有 1/16 的概率误报
+	valid := sign("test", ts)
+	last := byte('0')
+	if valid[len(valid)-1] == '0' {
+		last = '1'
+	}
+	badSig := valid[:len(valid)-1] + string(last)
 	cases := map[string]struct {
 		key  string
 		sig  string
@@ -46,7 +54,7 @@ func TestVerifyAuthKeyRejectsBadInput(t *testing.T) {
 		want bool
 	}{
 		"wrong key":        {"test", sign("other", ts), ts, false},
-		"wrong signature":  {"test", sign("test", ts)[:31] + "0", ts, false},
+		"wrong signature":  {"test", badSig, ts, false},
 		"expired":          {"test", sign("test", ts-21), ts - 21, false},
 		"future timestamp": {"test", sign("test", ts+21), ts + 21, false},
 		"zero timestamp":   {"test", sign("test", 0), 0, false},

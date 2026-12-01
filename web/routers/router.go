@@ -7,6 +7,16 @@ import (
 	"github.com/astaxie/beego"
 )
 
+// vpnAccountWrites 是 VPN 账号的写操作路径。beego 的 AutoRouter 会把
+// AccountSave 直接映射成 /vpn/accountsave，地址挤在一起不好读，
+// 这几条显式声明成 /vpn/account/save 这样的两段式。
+var vpnAccountWrites = [][2]string{
+	{"/vpn/account/save", "AccountSave"},
+	{"/vpn/account/toggle", "AccountToggle"},
+	{"/vpn/account/password", "AccountPassword"},
+	{"/vpn/account/delete", "AccountDelete"},
+}
+
 func Init() {
 	// REST API 固定挂在 /api/v1，脚本与 CI 不受 web_base_url 影响；
 	// 反向代理到子路径部署时，再额外挂一份到 web_base_url 下面。
@@ -23,6 +33,9 @@ func Init() {
 			beego.NSAutoRouter(&controllers.SettingController{}),
 			beego.NSAutoRouter(&controllers.VpnController{}),
 		)
+		for _, route := range vpnAccountWrites {
+			ns.Router(route[0], &controllers.VpnController{}, "post:"+route[1])
+		}
 		beego.AddNamespace(ns)
 	} else {
 		beego.Router("/", &controllers.IndexController{}, "*:Index")
@@ -32,6 +45,9 @@ func Init() {
 		beego.AutoRouter(&controllers.AuthController{})
 		beego.AutoRouter(&controllers.SettingController{})
 		beego.AutoRouter(&controllers.VpnController{})
+		for _, route := range vpnAccountWrites {
+			beego.Router(route[0], &controllers.VpnController{}, "post:"+route[1])
+		}
 	}
 }
 
@@ -55,5 +71,10 @@ func apiNamespace(prefix string) *beego.Namespace {
 
 		beego.NSRouter("/vpn/protocols", &controllers.ApiController{}, "get:VpnProtocols"),
 		beego.NSRouter("/vpn/plan", &controllers.ApiController{}, "post:VpnPlan"),
+
+		beego.NSRouter("/vpn/accounts", &controllers.ApiController{}, "get:VpnAccounts;post:CreateVpnAccount"),
+		beego.NSRouter("/vpn/accounts/:id", &controllers.ApiController{}, "patch:UpdateVpnAccount;put:UpdateVpnAccount;delete:DeleteVpnAccount"),
+
+		beego.NSRouter("/vpn/sessions", &controllers.ApiController{}, "get:VpnSessions;post:VpnSessionReport"),
 	)
 }

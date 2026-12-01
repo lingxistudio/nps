@@ -14,7 +14,8 @@ type certPair struct {
 // accelConf 生成 accel-pppd 的配置文本（PPTP / L2TP / SSTP）。
 // accel-pppd 负责 PPP 与 MPPE/认证，IPsec 那部分另由 strongSwan 承担，
 // 因此这里不会出现任何 IPsec 参数。
-func accelConf(p Protocol, pool poolSpec, dns []string, users []User, cert certPair) string {
+// accounting 为 true 时把会话上报脚本挂到 [ppp] 段，后台才能看到在线客户端与流量。
+func accelConf(p Protocol, pool poolSpec, dns []string, users []User, cert certPair, accounting bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# 由 nps 生成：%s 服务端配置，建议落到 /etc/accel-ppp.conf\n", p.Title)
 	fmt.Fprintf(&b, "# PPP 的 MTU/MRU 留 1400，给 GRE/UDP/TLS 封装留出余量，改小会让部分客户端协商失败\n\n")
@@ -43,7 +44,14 @@ func accelConf(p Protocol, pool poolSpec, dns []string, users []User, cert certP
 	b.WriteString("mru=1400\n")
 	b.WriteString("ipv4=require\n")
 	b.WriteString("lcp-echo-interval=30\n")
-	b.WriteString("lcp-echo-failure=4\n\n")
+	b.WriteString("lcp-echo-failure=4\n")
+	if accounting {
+		// 上报脚本自己会 fork 到后台，这里只挂路径；accel-ppp 等脚本返回才继续建立会话，
+		// 脚本里因此不能有阻塞调用
+		fmt.Fprintf(&b, "ip-up=%s\n", upScriptPath)
+		fmt.Fprintf(&b, "ip-down=%s\n", downScriptPath)
+	}
+	b.WriteString("\n")
 
 	switch p.Name {
 	case "pptp":

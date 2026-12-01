@@ -1116,8 +1116,8 @@
 		<en-US>edge server only</en-US>
 	</lang>
 	<lang id="word-vpnplan">
-		<zh-CN>生成部署计划</zh-CN>
-		<en-US>Build a deployment plan</en-US>
+		<zh-CN>部署计划</zh-CN>
+		<en-US>Deployment plan</en-US>
 	</lang>
 	<lang id="word-vpnresult">
 		<zh-CN>部署计划</zh-CN>
@@ -1230,5 +1230,173 @@
 	<lang id="info-vpntunnelnone">
 		<zh-CN>没有隧道清单：该协议的报文无法被隧道承载，硬映射端口只会得到一个收不到包的端口。</zh-CN>
 		<en-US>No tunnel list: this protocol cannot ride a tunnel, mapping a port would only give you one that never receives packets.</en-US>
+	</lang>
+	<lang id="word-vpnoverview">
+		<zh-CN>概览</zh-CN>
+		<en-US>Overview</en-US>
+	</lang>
+	<lang id="word-vpnaccounts">
+		<zh-CN>账号管理</zh-CN>
+		<en-US>Accounts</en-US>
+	</lang>
+	<lang id="word-vpnclients">
+		<zh-CN>在线客户端</zh-CN>
+		<en-US>Online clients</en-US>
+	</lang>
+	<lang id="word-vpnonline">
+		<zh-CN>在线客户端</zh-CN>
+		<en-US>Online clients</en-US>
+	</lang>
+	<lang id="word-vpnaccountsenabled">
+		<zh-CN>启用账号 / 总数</zh-CN>
+		<en-US>Enabled / total accounts</en-US>
+	</lang>
+	<lang id="word-vpnsessionrx">
+		<zh-CN>会话下行</zh-CN>
+		<en-US>Session download</en-US>
+	</lang>
+	<lang id="word-vpnsessiontx">
+		<zh-CN>会话上行</zh-CN>
+		<en-US>Session upload</en-US>
+	</lang>
+	<lang id="word-vpnquickstart">
+		<zh-CN>四步跑通</zh-CN>
+		<en-US>Four steps to a running VPN</en-US>
+	</lang>
+	<lang id="word-vpngo">
+		<zh-CN>前往</zh-CN>
+		<en-US>Go</en-US>
+	</lang>
+	<lang id="word-vpnadd">
+		<zh-CN>新增</zh-CN>
+		<en-US>Add</en-US>
+	</lang>
+	<lang id="word-vpncreatetime">
+		<zh-CN>创建时间</zh-CN>
+		<en-US>Created</en-US>
+	</lang>
+	<lang id="word-vpndelete">
+		<zh-CN>删除</zh-CN>
+		<en-US>Delete</en-US>
+	</lang>
+	<lang id="word-vpnrefresh">
+		<zh-CN>刷新</zh-CN>
+		<en-US>Refresh</en-US>
+	</lang>
+	<lang id="word-vpnloading">
+		<zh-CN>加载中…</zh-CN>
+		<en-US>Loading…</en-US>
+	</lang>
+	<lang id="word-vpnaccountadd">
+		<zh-CN>新增拨号账号</zh-CN>
+		<en-US>Add account</en-US>
+	</lang>
+	<lang id="word-vpnaccountname">
+		<zh-CN>账号</zh-CN>
+		<en-US>Account</en-US>
+	</lang>
+	<lang id="word-vpnallprotocols">
+		<zh-CN>通用（全部协议）</zh-CN>
+		<en-US>Any protocol</en-US>
+	</lang>
+	<lang id="word-vpnflowhistory">
+		<zh-CN>累计流量（下行 / 上行）</zh-CN>
+		<en-US>Total flow (down / up)</en-US>
+	</lang>
+	<lang id="word-vpndisabled">
+		<zh-CN>已停用</zh-CN>
+		<en-US>Disabled</en-US>
+	</lang>
+	<lang id="word-vpnenabled">
+		<zh-CN>已启用</zh-CN>
+		<en-US>Enabled</en-US>
+	</lang>
+	<lang id="word-vpnenable">
+		<zh-CN>启用</zh-CN>
+		<en-US>Enable</en-US>
+	</lang>
+	<lang id="word-vpndisable">
+		<zh-CN>停用</zh-CN>
+		<en-US>Disable</en-US>
+	</lang>
+	<lang id="word-vpnresetpwd">
+		<zh-CN>改密码</zh-CN>
+		<en-US>Reset password</en-US>
+	</lang>
+	<lang id="word-vpnclientip">
+		<zh-CN>客户端地址</zh-CN>
+		<en-US>Client address</en-US>
+	</lang>
+	<lang id="word-vpnvpnip">
+		<zh-CN>分配地址</zh-CN>
+		<en-US>Tunnel address</en-US>
+	</lang>
+	<lang id="word-vpnduration">
+		<zh-CN>在线时长</zh-CN>
+		<en-US>Uptime</en-US>
+	</lang>
+	<lang id="word-vpnrate">
+		<zh-CN>速率（下行 / 上行）</zh-CN>
+		<en-US>Rate (down / up)</en-US>
+	</lang>
+	<lang id="word-vpnplanform">
+		<zh-CN>部署参数</zh-CN>
+		<en-US>Deployment parameters</en-US>
+	</lang>
+	<lang id="word-vpnreporturl">
+		<zh-CN>会话上报地址</zh-CN>
+		<en-US>Session report URL</en-US>
+	</lang>
+	<lang id="word-vpnreportkey">
+		<zh-CN>上报密钥</zh-CN>
+		<en-US>Report key</en-US>
+	</lang>
+	<lang id="info-vpnstepaccount">
+		<zh-CN>先在账号管理里加拨号账号，可以加多个，也能只给某个协议用。</zh-CN>
+		<en-US>Add dial-in accounts first; you can add many, and scope each one to a single protocol.</en-US>
+	</lang>
+	<lang id="info-vpnstepplan">
+		<zh-CN>在部署页选协议，生成隧道清单、服务端配置与会话上报脚本。</zh-CN>
+		<en-US>Pick a protocol on the deploy page to get the tunnel list, server config and the session report script.</en-US>
+	</lang>
+	<lang id="info-vpnsteptunnel">
+		<zh-CN>按清单在 nps 上建隧道（只有能透传的协议才有）；PPTP 与原生 IPsec 必须在边界机终结。</zh-CN>
+		<en-US>Create the tunnels on nps (only for protocols that can be proxied); PPTP and native IPsec must terminate on an edge host.</en-US>
+	</lang>
+	<lang id="info-vpnstepreport">
+		<zh-CN>边界机落盘上报脚本并填对地址与 api_key，这一页的在线客户端与流量就会有数据。</zh-CN>
+		<en-US>Drop the report script on the edge host with the right URL and api_key, then this page shows live clients and traffic.</en-US>
+	</lang>
+	<lang id="info-vpnaccountrule">
+		<zh-CN>账号名只能用字母、数字与 _ . @ -；密码 8-64 位可打印字符，不能有空格。密码写入 accel-ppp 的 chap-secrets，不会回显。</zh-CN>
+		<en-US>Names accept letters, digits and _ . @ -; passwords are 8-64 printable characters without spaces. Passwords go into the accel-ppp chap-secrets and are never shown again.</en-US>
+	</lang>
+	<lang id="info-vpnaccountempty">
+		<zh-CN>还没有账号。上面添加一个，部署页就会自动带上它。</zh-CN>
+		<en-US>No accounts yet. Add one above and the deploy page picks it up automatically.</en-US>
+	</lang>
+	<lang id="info-vpnnewpwd">
+		<zh-CN>请输入新密码（8-64 位可打印字符，不能有空格）：</zh-CN>
+		<en-US>Enter the new password (8-64 printable characters, no spaces):</en-US>
+	</lang>
+	<lang id="info-vpndelconfirm">
+		<zh-CN>删除后不可恢复，确定删除这个账号吗？</zh-CN>
+		<en-US>Deleting cannot be undone. Delete this account?</en-US>
+	</lang>
+	<lang id="info-vpnnosession">
+		<zh-CN>还没有会话上报。边界机需要落盘部署页生成的 nps-vpn-up.sh，并把里面的 NPS_API 与 api_key 改成实际值。</zh-CN>
+		<en-US>No session reports yet. Save nps-vpn-up.sh from the deploy page on the edge host and set NPS_API / api_key inside it.</en-US>
+	</lang>
+	<lang id="info-vpnidle">
+		<zh-CN>会话每 30 秒上报一次；超过 %d 秒没有上报就按离线清理，并把这段流量并入账号累计。</zh-CN>
+		<en-US>Sessions report every 30s; after %d seconds without a report they are cleared as offline and their flow is added to the account total.</en-US>
+	</lang>
+	<lang id="info-vpnusersstore">
+		<zh-CN>留空则使用账号管理里对该协议有效的账号，当前可用：</zh-CN>
+		<en-US>Leave empty to use the accounts valid for this protocol, currently available:</en-US>
+	</lang>
+	<lang id="info-vpnplanempty">
+		<zh-CN>左侧填好参数后点「生成部署计划」，隧道清单、配置文件与操作步骤会显示在这里。</zh-CN>
+		<en-US>Fill in the parameters and press "Generate plan"; tunnels, config files and steps will appear here.</en-US>
 	</lang>
 </content>

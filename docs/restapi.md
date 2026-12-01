@@ -98,6 +98,12 @@ curl -u admin:123 http://127.0.0.1:8080/api/v1/tunnels
 | DELETE | `/api/v1/hosts/{id}` | 删除域名隧道 |
 | GET | `/api/v1/vpn/protocols` | VPN 协议能力表（承载方式、端口、限制） |
 | POST | `/api/v1/vpn/plan` | 生成 VPN 服务端部署计划，只计算不落盘 |
+| GET | `/api/v1/vpn/accounts` | VPN 账号列表（不含密码） |
+| POST | `/api/v1/vpn/accounts` | 新增 VPN 账号 |
+| PATCH | `/api/v1/vpn/accounts/{id}` | 改密码或启停用 |
+| DELETE | `/api/v1/vpn/accounts/{id}` | 删除 VPN 账号 |
+| GET | `/api/v1/vpn/sessions` | 在线客户端与流量 |
+| POST | `/api/v1/vpn/sessions` | 边界机上报会话（记账脚本调用） |
 
 列表接口统一返回：
 
@@ -227,11 +233,53 @@ curl -s -X POST "$API/vpn/plan" -H "Authorization: Bearer $KEY" \
 | `dns` | 下发给客户端的 DNS，最多两个 |
 | `psk` | `ipsec` 必填；`l2tp` 的 IPsec 阶段也用这个 |
 | `cert_cn` | 证书 CN，默认取 `public_host` |
-| `users` | `pptp` `l2tp` `sstp` `ikev2` 需要，密码不回显 |
+| `users` | `pptp` `l2tp` `sstp` `ikev2` 需要，密码不回显；留空则用账号管理里对该协议有效的账号 |
+| `report_url` | 会话上报地址，写进生成的记账脚本；留空则脚本里是占位值 |
+| `report_key` | 上报用的 `api_key`，同样写进脚本 |
 
 响应里的 `tunnels` 是待建映射，`files` 是配置文本（`path` + `content`），`steps` 是命令与顺序，`warnings` 是限制与坑。接口不写文件、不启动进程，`api_read_only=true` 时也能正常调用。
 
 生成的配置按长期在线调过：`swanctl.conf` 带 `mobike`（IKEv2 换网不重连）、`dpd_delay`/`dpd_timeout`、`rekey_time`/`over_time`/`rand_time`（重协商摊开）；`accel-ppp.conf` 用 `verbose=0`、`thread-count=4`、`single-session=replace`，`steps` 里带 `logrotate`。走 `udp` 隧道时 `warnings` 会提示 nps 侧会话空闲 120 秒回收，客户端 NAT-T keepalive 不要关。
+
+## VPN 账号与在线会话
+
+`accel-pppd` 的会话在边界机上，nps 看不到，所以在线客户端与流量要靠上报。`/vpn/plan` 生成的 `nps-vpn-up.sh` / `nps-vpn-down.sh` 就是干这个的：
+
+```bash
+# 账号管理
+curl -s -X POST "$API/vpn/accounts" -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"alice","password":"Passw0rd!","protocol":"","remark":"笔记本"}'
+
+curl -s -X PATCH "$API/vpn/accounts/1" -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" -d '{"disabled":true}'
+
+curl -s -X PATCH "$API/vpn/accounts/1" -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" -d '{"password":"NextPass99!"}'
+
+curl -s -X DELETE "$API/vpn/accounts/1" -H "Authorization: Bearer $KEY"
+
+# 上报会话（脚本就是这么调的，也可用于自建监控）
+curl -s -X POST "$API/vpn/sessions" -H "X-Api-Key: $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"protocol":"sstp","user":"alice","client_ip":"203.0.113.9",
+       "vpn_ip":"192.168.100.2","rx_bytes":1048576,"tx_bytes":4194304}'
+
+# 会话下线：结算这段流量并移出在线列表
+curl -s -X POST "$API/vpn/sessions" -H "X-Api-Key: $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"protocol":"sstp","user":"alice","client_ip":"203.0.113.9",
+       "rx_bytes":1048576,"tx_bytes":4194304,"closed":true}'
+
+# 在线列表
+curl -s "$API/vpn/sessions" -H "Authorization: Bearer $KEY"
+```
+
+账号字段：`name`（字母数字与 `_ . @ -`，同一协议下唯一）、`password`（8-64 位可打印 ASCII，不能有空格）、`protocol`（空=通用）、`remark`。密码只进不出，列表接口不返回。
+
+会话上报的三种写法都收：单条对象、对象数组、`{"sessions":[...]}`。`key` 可省略，省略时按 `protocol|user|client_ip` 归并。上报不受 `api_read_only` 限制——只读模式管的是改配置，不是写会话数据。
+
+会话超过 3 分钟没上报按离线处理，并把这段流量并进账号累计；重复 `closed` 不会重复累加。
 
 ## 安全建议
 

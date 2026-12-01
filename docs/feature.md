@@ -504,6 +504,36 @@ SOCKS4a 的域名（IP 为 `0.0.0.x` 时跟在 USERID 后面）同样解析，`B
 - 生成物默认按长期在线调过：`swanctlConf()` 固定写 `mobike`（IKEv2 换网不重连）、`dpd_delay`/`dpd_timeout`（死 SA 不占地址池）、`rekey_time`/`over_time`/`rand_time`（重协商摊开，不集体重协商）；`accelConf()` 固定 `verbose=0`、`thread-count` 随规模调、`single-session=replace`
 - 承载方式是 `mode=udp` 的协议，`warnings` 里会说明 nps 侧的空闲会话回收（120 秒）与客户端 NAT-T keepalive 的关系：keepalive 关掉后 SA 建成再静默，映射会被回收
 
+### 后台「VPN 服务」页重建（0.32.0）
+
+0.31.0 的 VPN 页是一个长页面：协议矩阵、生成表单、生成结果从上往下堆，配置项一多就找不到入口，窄屏还会互相挤压。0.32.0 把这一页重做成四块，并补上「账号」与「在线客户端」这两个之前完全缺失的能力：
+
+- `概览`：在线客户端、启用账号/总数、会话上下行四张 KPI，下面是协议承载矩阵与四步引导
+- `账号管理`：新增 / 启停 / 改密码 / 删除，可只给某个协议用；密码 8-64 位可打印 ASCII，落盘到 `conf/vpn_accounts.json`（`0600`，先写 `.tmp` 再 rename），列表里只显示长度不显示明文
+- `在线客户端`：账号、协议、客户端地址、分配地址、在线时长、会话上下行、速率，5 秒轮询 `/vpn/sessions` 局部刷新，不重绘整页
+- `部署计划`：原生成表单 + 结果，留空账号时自动取账号管理里对该协议有效的账号
+
+数据和界面之间的那条线是这样接上的：nps 看不到 PPP/SA 会话（认证与地址分配都在边界机），所以由 accel-ppp 的 `ip-up` / `ip-down` 脚本把会话与流量 POST 回 `/api/v1/vpn/sessions`。`server/vpn/accounting.go` 生成这两个脚本：
+
+- 上线脚本 fork 到后台后立刻退出（accel-ppp 等 `ip-up` 返回才继续建会话，脚本里不能有阻塞调用），之后每 30 秒读 `/sys/class/net/<iface>/statistics/{rx,tx}_bytes` 上报一次
+- 下线脚本报一次 `closed`，nps 把这段流量并进账号的历史累计
+- 上报按 `user + client_ip`（或脚本给的 key）归并同一会话；`closed` 与超时清理都会把流量结算一次，重复 `closed` 不会重复累加
+- 3 分钟没有上报按离线处理，避免一次网络抖动就把在线客户端算掉线
+
+`server/vpn/store.go` 负责这两份状态：账号表落盘（`conf/vpn_accounts.json`），会话表只在内存。速率用相邻两次上报的差值算，脚本 30 秒报一次就得到 30 秒平均速率，不会因为页面刷新频率跳动。
+
+界面实测（`web_port=18092`，Playwright 逐页截图核对）：
+
+- 概览：四个 tab、四张 KPI、协议矩阵（PPTP/IPsec 标 `仅边界机终结`，其余标 `可走隧道`）与四步引导对齐正常
+- 账号管理：新增 `alice` 后 `conf/vpn_accounts.json` 出现该账号；重名返回「账号 alice 已经存在」、短密码返回「密码长度需要在 8-64 之间」；停用/启用、改密码都落到 json
+- 在线客户端：上报两条会话（`sstp` 与 `ikev2`）后页面显示 2 个在线、`2.50MB / 9MB`，表格两行数据齐全；`closed` 上报后掉到 0，账号累计变成 `1MB / 4MB`
+- 部署计划：SSTP 生成 `tcp 443` 隧道一条、`accel-ppp.conf`（含 `ip-up` / `ip-down` 指向上报脚本）与两个上报脚本，步骤里包含证书 SAN、SNAT 与「填对 NPS_API / NPS_KEY」
+
+修掉的两个界面问题（都是实测截图才发现的）：
+
+- 写操作的方法名（`AccountSave` 等）不是模板名，`s.display()` 会去找 `vpn/accountsave.html` 并抛 `template Execute err`，现在显式传 `s.display("vpn/accounts")`
+- `hidden` 类在 Bootstrap 4 里已经不存在，弹窗提示文本被直接渲染在页面底部；改成行内 `style="display:none"`
+
 ### 后台「VPN 服务」页（0.31.0）
 
 0.30.0 只把这个能力做成了 `/api/v1/vpn/plan`，后台里一行入口都没有，用起来会以为 nps 根本没有 VPN 功能。0.31.0 加了一个页面（`穿透管理 → VPN 服务`，`web/controllers/vpn.go` + `web/views/vpn/index.html`）：

@@ -1,0 +1,159 @@
+<div class="wrapper wrapper-content animated fadeInRight">
+    {{template "vpn/nav.html" .}}
+
+    <div class="row">
+        <div class="col-lg-12">
+            <div class="ibox float-e-margins">
+                <div class="ibox-title">
+                    <h5 langtag="word-vpnaccountadd"></h5>
+                </div>
+                <div class="ibox-content">
+                    {{if .err}}
+                    <div class="alert alert-danger">{{.err}}</div>
+                    {{end}}
+                    {{if eq true .saved}}
+                    <div class="alert alert-success" langtag="word-saved"></div>
+                    {{end}}
+                    <form class="form-inline" method="post" action="{{.web_base_url}}/vpn/account/save">
+                        <div class="form-group m-r-sm">
+                            <input class="form-control" type="text" name="name" required
+                                   autocomplete="off" placeholder="alice">
+                        </div>
+                        <div class="form-group m-r-sm">
+                            <input class="form-control" type="password" name="password" required
+                                   autocomplete="new-password" placeholder="Passw0rd!">
+                        </div>
+                        <div class="form-group m-r-sm">
+                            <select class="form-control" name="protocol">
+                                <option value="" langtag="word-vpnallprotocols"></option>
+                                {{range .protocols}}
+                                <option value="{{.Name}}">{{.Title}}</option>
+                                {{end}}
+                            </select>
+                        </div>
+                        <div class="form-group m-r-sm">
+                            <input class="form-control" type="text" name="remark" autocomplete="off"
+                                   placeholder="remark" langtag="word-remark">
+                        </div>
+                        <button class="btn btn-success" type="submit">
+                            <i class="fa fa-fw fa-plus-circle"></i> <span langtag="word-vpnadd"></span>
+                        </button>
+                    </form>
+                    <p class="help-block small m-t-sm m-b-none" langtag="info-vpnaccountrule"></p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row">
+        <div class="col-lg-12">
+            <div class="ibox float-e-margins">
+                <div class="ibox-title">
+                    <h5 langtag="word-vpnaccounts"></h5>
+                    <div class="ibox-tools">
+                        <a href="{{.web_base_url}}/vpn/plan" class="btn btn-white btn-xs" langtag="word-vpnplan"></a>
+                    </div>
+                </div>
+                <div class="ibox-content no-padding">
+                    {{if .accounts}}
+                    <table class="table table-bordered m-b-none">
+                        <thead>
+                        <tr>
+                            <th langtag="word-vpnaccountname"></th>
+                            <th langtag="word-vpnprotocol"></th>
+                            <th langtag="word-remark"></th>
+                            <th langtag="word-vpnflowhistory"></th>
+                            <th langtag="word-status"></th>
+                            <th langtag="word-vpncreatetime"></th>
+                            <th></th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        {{range .accounts}}
+                        <tr>
+                            <td><strong>{{.Name}}</strong></td>
+                            <td>
+                                {{if .Protocol}}<code>{{.Protocol}}</code>{{else}}
+                                <span class="text-muted" langtag="word-vpnallprotocols"></span>{{end}}
+                            </td>
+                            <td class="small">{{.Remark}}</td>
+                            <td class="small">
+                                <i class="fa fa-arrow-down text-muted"></i> <span data-bytes="{{.RxBytes}}">-</span>
+                                <i class="fa fa-arrow-up text-muted m-l-sm"></i> <span data-bytes="{{.TxBytes}}">-</span>
+                            </td>
+                            <td>
+                                {{if .Disabled}}
+                                <span class="label label-default" langtag="word-vpndisabled"></span>
+                                {{else}}
+                                <span class="label label-success" langtag="word-vpnenabled"></span>
+                                {{end}}
+                            </td>
+                            <td class="small text-muted">{{.CreatedAt}}</td>
+                            <td class="text-right">
+                                <form method="post" action="{{$.web_base_url}}/vpn/account/toggle" style="display:inline">
+                                    <input type="hidden" name="id" value="{{.Id}}">
+                                    <input type="hidden" name="disabled" value="{{if .Disabled}}false{{else}}true{{end}}">
+                                    <button class="btn btn-xs btn-white" type="submit">
+                                        {{if .Disabled}}<span langtag="word-vpnenable"></span>
+                                        {{else}}<span langtag="word-vpndisable"></span>{{end}}
+                                    </button>
+                                </form>
+                                <button class="btn btn-xs btn-white" type="button"
+                                        onclick="vpnResetPwd({{.Id}})"><span langtag="word-vpnresetpwd"></span></button>
+                                <button class="btn btn-xs btn-danger" type="button"
+                                        onclick="vpnDelete({{.Id}})"><span langtag="word-vpndelete"></span></button>
+                            </td>
+                        </tr>
+                        {{end}}
+                        </tbody>
+                    </table>
+                    {{else}}
+                    <div class="p-md text-muted small" langtag="info-vpnaccountempty"></div>
+                    {{end}}
+                </div>
+            </div>
+        </div>
+    </div>
+
+    {{/* 提示文本的载体：Bootstrap 4 没有 .hidden 类，用行内 display:none 保证不会渲染出来 */}}
+    <span id="tip_newpwd" style="display:none" langtag="info-vpnnewpwd"></span>
+    <span id="tip_delpwd" style="display:none" langtag="info-vpndelconfirm"></span>
+</div>
+
+<script type="text/javascript">
+    var VPN_BASE = "{{.web_base_url}}";
+
+    function vpnSubmit(url, params) {
+        var form = document.createElement("form");
+        form.method = "post";
+        form.action = url;
+        Object.keys(params).forEach(function (key) {
+            var input = document.createElement("input");
+            input.type = "hidden";
+            input.name = key;
+            input.value = params[key];
+            form.appendChild(input);
+        });
+        document.body.appendChild(form);
+        form.submit();
+    }
+
+    function vpnResetPwd(id) {
+        var pwd = window.prompt(document.getElementById("tip_newpwd").textContent);
+        if (pwd) {
+            vpnSubmit(VPN_BASE + "/vpn/account/password", {id: id, password: pwd});
+        }
+    }
+
+    function vpnDelete(id) {
+        if (window.confirm(document.getElementById("tip_delpwd").textContent)) {
+            vpnSubmit(VPN_BASE + "/vpn/account/delete", {id: id});
+        }
+    }
+
+    $(function () {
+        $('[data-bytes]').each(function () {
+            $(this).text(changeunit(parseInt($(this).attr('data-bytes'), 10) || 0));
+        });
+    });
+</script>

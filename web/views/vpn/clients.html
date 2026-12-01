@@ -1,0 +1,143 @@
+<div class="wrapper wrapper-content animated fadeInRight">
+    {{template "vpn/nav.html" .}}
+
+    <div class="row">
+        <div class="col-lg-4">
+            <div class="ibox float-e-margins ly-kpi-card ly-tone-success">
+                <div class="ly-kpi">
+                    <div class="ly-kpi-text">
+                        <h2 id="kpi_online">{{.online}}</h2>
+                        <small langtag="word-vpnonline"></small>
+                    </div>
+                    <div class="ly-kpi-icon ly-tone-success"><i class="fa fa-signal"></i></div>
+                </div>
+            </div>
+        </div>
+        <div class="col-lg-4">
+            <div class="ibox float-e-margins ly-kpi-card ly-tone-info">
+                <div class="ly-kpi">
+                    <div class="ly-kpi-text">
+                        <h2 id="kpi_rx" data-bytes="{{.live_rx}}">-</h2>
+                        <small langtag="word-vpnsessionrx"></small>
+                    </div>
+                    <div class="ly-kpi-icon ly-tone-info"><i class="fa fa-arrow-down"></i></div>
+                </div>
+            </div>
+        </div>
+        <div class="col-lg-4">
+            <div class="ibox float-e-margins ly-kpi-card ly-tone-warning">
+                <div class="ly-kpi">
+                    <div class="ly-kpi-text">
+                        <h2 id="kpi_tx" data-bytes="{{.live_tx}}">-</h2>
+                        <small langtag="word-vpnsessiontx"></small>
+                    </div>
+                    <div class="ly-kpi-icon ly-tone-warning"><i class="fa fa-arrow-up"></i></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row">
+        <div class="col-lg-12">
+            <div class="ibox float-e-margins">
+                <div class="ibox-title">
+                    <h5 langtag="word-vpnclients"></h5>
+                    <div class="ibox-tools">
+                        <span class="text-muted small" id="sess_updated"></span>
+                        <button class="btn btn-white btn-xs m-l-sm" type="button" onclick="loadSessions()">
+                            <i class="fa fa-sync"></i> <span langtag="word-vpnrefresh"></span>
+                        </button>
+                    </div>
+                </div>
+                <div class="ibox-content no-padding">
+                    <table class="table table-bordered m-b-none">
+                        <thead>
+                        <tr>
+                            <th langtag="word-vpnaccountname"></th>
+                            <th langtag="word-vpnprotocol"></th>
+                            <th langtag="word-vpnclientip"></th>
+                            <th langtag="word-vpnvpnip"></th>
+                            <th langtag="word-vpnduration"></th>
+                            <th langtag="word-vpnsessionrx"></th>
+                            <th langtag="word-vpnsessiontx"></th>
+                            <th langtag="word-vpnrate"></th>
+                        </tr>
+                        </thead>
+                        <tbody id="sess_body">
+                        <tr><td colspan="8" class="text-muted small" langtag="word-vpnloading"></td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            <p class="small text-muted" id="sess_hint"></p>
+        </div>
+    </div>
+
+    <span id="tip_nosession" style="display:none" langtag="info-vpnnosession"></span>
+    <span id="tip_idle" style="display:none" langtag="info-vpnidle"></span>
+</div>
+
+<script type="text/javascript">
+    var VPN_BASE = "{{.web_base_url}}";
+    var VPN_IDLE = {{.idle_seconds}};
+
+    function fmtDuration(seconds) {
+        if (!seconds || seconds < 0) {
+            return "-";
+        }
+        var h = Math.floor(seconds / 3600);
+        var m = Math.floor((seconds % 3600) / 60);
+        var s = seconds % 60;
+        if (h > 0) {
+            return h + "h " + m + "m";
+        }
+        if (m > 0) {
+            return m + "m " + s + "s";
+        }
+        return s + "s";
+    }
+
+    function fmtRate(bytes) {
+        return changeunit(bytes || 0) + "/s";
+    }
+
+    function esc(text) {
+        return $("<div>").text(text == null ? "" : text).html();
+    }
+
+    function loadSessions() {
+        $.getJSON(VPN_BASE + "/vpn/sessions", function (res) {
+            var body = $("#sess_body");
+            var list = (res && res.sessions) || [];
+            $("#kpi_online").text((res && res.online) || 0);
+            $("#kpi_rx").text(changeunit((res && res.rx_bytes) || 0));
+            $("#kpi_tx").text(changeunit((res && res.tx_bytes) || 0));
+            if (!list.length) {
+                body.html('<tr><td colspan="8" class="text-muted small">'
+                    + esc($("#tip_nosession").text()) + '</td></tr>');
+            } else {
+                var now = (res && res.server) || Math.floor(Date.now() / 1000);
+                var rows = list.map(function (s) {
+                    return "<tr>"
+                        + "<td><strong>" + esc(s.user) + "</strong></td>"
+                        + "<td><code>" + esc(s.protocol) + "</code></td>"
+                        + "<td>" + esc(s.client_ip || "-") + "</td>"
+                        + "<td>" + esc(s.vpn_ip || "-") + "</td>"
+                        + "<td>" + fmtDuration(now - s.started_at) + "</td>"
+                        + "<td>" + changeunit(s.rx_bytes) + "</td>"
+                        + "<td>" + changeunit(s.tx_bytes) + "</td>"
+                        + "<td class=\"small text-muted\">" + fmtRate(s.rx_rate) + " / " + fmtRate(s.tx_rate) + "</td>"
+                        + "</tr>";
+                });
+                body.html(rows.join(""));
+            }
+            $("#sess_updated").text(new Date().toLocaleTimeString());
+        });
+    }
+
+    $(function () {
+        $("#sess_hint").text($("#tip_idle").text().replace("%d", VPN_IDLE));
+        loadSessions();
+        window.setInterval(loadSessions, 5000);
+    });
+</script>

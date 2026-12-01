@@ -1,6 +1,6 @@
 package version
 
-const VERSION = "0.31.0"
+const VERSION = "0.32.0"
 
 // Compulsory minimum version, Minimum downward compatibility to this version
 func GetVersion() string {

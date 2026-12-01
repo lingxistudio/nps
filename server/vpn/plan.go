@@ -23,6 +23,7 @@ type User struct {
 }
 
 // Request 是一次部署计划请求。Pool 是分给客户端的地址池，PublicHost 是客户端要连的公网地址。
+// ReportURL / ReportKey 用于生成会话上报脚本，留空则写占位值。
 type Request struct {
 	Protocol   string `json:"protocol"`
 	PublicHost string `json:"public_host"`
@@ -32,6 +33,8 @@ type Request struct {
 	PSK        string `json:"psk"`
 	CertCN     string `json:"cert_cn"`
 	Users      []User `json:"users"`
+	ReportURL  string `json:"report_url"`
+	ReportKey  string `json:"report_key"`
 }
 
 // TunnelSpec 是一条需要在 nps 上新建的隧道映射
@@ -101,7 +104,7 @@ func BuildPlan(req Request) (*Plan, error) {
 		}
 		plan.Files = append(plan.Files, ConfigFile{
 			Path:    "/etc/accel-ppp.conf",
-			Content: accelConf(p, pool, dns, req.Users, certPair{}),
+			Content: accelConf(p, pool, dns, req.Users, certPair{}, true),
 		})
 		plan.Steps = append(plan.Steps,
 			"在边界机安装 accel-ppp（Debian/Ubuntu: apt install accel-ppp，或自行编译 1.12+）",
@@ -132,7 +135,7 @@ func BuildPlan(req Request) (*Plan, error) {
 		plan.Tunnels = tunnelSpecs(p, target)
 		plan.Files = append(plan.Files, ConfigFile{
 			Path:    "/etc/accel-ppp.conf",
-			Content: accelConf(p, pool, dns, req.Users, certPair{}),
+			Content: accelConf(p, pool, dns, req.Users, certPair{}, true),
 		})
 		if strings.TrimSpace(req.PSK) == "" {
 			plan.Warnings = append(plan.Warnings, "没有给 psk：IPsec 阶段需要预共享密钥，strongSwan 侧请参考 ipsec 协议生成的配置补上")
@@ -166,7 +169,7 @@ func BuildPlan(req Request) (*Plan, error) {
 		cert := certPair{CertFile: certDir + "/sstp.pem", KeyFile: certDir + "/sstp.key"}
 		plan.Files = append(plan.Files, ConfigFile{
 			Path:    "/etc/accel-ppp.conf",
-			Content: accelConf(p, pool, dns, req.Users, cert),
+			Content: accelConf(p, pool, dns, req.Users, cert, true),
 		})
 		plan.Steps = append(plan.Steps,
 			"生成自签证书（生产环境换成正式证书，SAN 必须包含客户端连接的域名）："+
@@ -260,6 +263,21 @@ func BuildPlan(req Request) (*Plan, error) {
 		plan.Steps = append(plan.Steps,
 			"给 /var/log/accel-ppp 配 logrotate（长期运行不轮转会写满磁盘）："+
 				"printf '/var/log/accel-ppp/*.log {\\n daily\\n rotate 7\\n compress\\n missingok\\n}\\n' > /etc/logrotate.d/accel-ppp")
+		// 会话上报脚本：后台的「在线客户端」就是靠它把 accel-ppp 的会话与流量送回来
+		plan.Files = append(plan.Files, accountingFiles(p.Name, req.ReportURL, req.ReportKey)...)
+		plan.Steps = append(plan.Steps,
+			"落盘 "+upScriptPath+" 与 "+downScriptPath+"，chmod +x 两个脚本；[ppp] 段的 ip-up / ip-down 已指向它们",
+			"上报要凭 api_key：后台「系统设置」生成一个后，把脚本里的 NPS_API / NPS_KEY 改成实际地址与密钥"+
+				"（地址要能被边界机访问到，不要写 127.0.0.1）")
+		if strings.TrimSpace(req.ReportURL) == "" || strings.TrimSpace(req.ReportKey) == "" {
+			plan.Warnings = append(plan.Warnings,
+				"上报脚本里的 NPS_API / NPS_KEY 仍是占位值，不改的话后台看不到在线客户端（会话上报会 401）")
+		}
+	}
+	if p.Backend == "strongSwan" {
+		plan.Warnings = append(plan.Warnings,
+			"strongSwan 没有 ip-up 脚本，本次不生成上报脚本：IKEv2/IPsec 的在线客户端需要由边界机"+
+				"自行轮询 swanctl --list-sas 后 POST 到 /api/v1/vpn/sessions，否则后台只显示 0 个在线")
 	}
 	if p.TunnelMode == "udp" {
 		plan.Warnings = append(plan.Warnings,
