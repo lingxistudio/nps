@@ -7,7 +7,7 @@
 
 [README](https://github.com/ehang-io/nps/blob/master/README.md)|[中文文档](https://github.com/ehang-io/nps/blob/master/README_zh.md)
 
-nps是一款轻量级、高性能、功能强大的**内网穿透**代理服务器。目前支持**tcp、udp流量转发**，可支持任何**tcp、udp**上层协议（访问内网网站、本地支付接口调试、ssh访问、远程桌面，内网dns解析等等……），此外还**支持内网http代理、内网socks5代理**、**p2p等**，并带有功能强大的web管理端。
+nps是一款轻量级、高性能、功能强大的**内网穿透**代理服务器。目前支持**tcp、udp流量转发**，可支持任何**tcp、udp**上层协议（访问内网网站、本地支付接口调试、ssh访问、远程桌面，内网dns解析等等……），此外还**支持内网http代理、内网socks5代理（同一端口兼容 socks4 / socks4a）、shadowsocks 加密代理**、**p2p等**，并带有功能强大的web管理端。
 
 
 ## 背景
@@ -23,7 +23,7 @@ nps是一款轻量级、高性能、功能强大的**内网穿透**代理服务�
 
 5. 搭建一个内网穿透ss，在外网如同使用内网vpn一样访问内网资源或者设备----> socks5代理模式
 ## 特点
-- 协议支持全面，兼容几乎所有常用协议，例如tcp、udp、http(s)、socks5、p2p、http代理...
+- 协议支持全面，兼容几乎所有常用协议，例如tcp、udp、http(s)、socks5、socks4/4a、shadowsocks、p2p、http代理...
 - 全平台兼容(linux、windows、macos、群辉等)，支持一键安装为系统服务
 - 控制全面，同时支持服务端和客户端控制
 - https集成，支持将后端代理和web服务转成https，同时支持多证书
@@ -35,6 +35,9 @@ nps是一款轻量级、高性能、功能强大的**内网穿透**代理服务�
 - TCP 隧道支持 Basic 认证与 TLS 加密（认证在建立隧道前完成，可配合来源白名单防 3389 被爆破）
 - 支持多服务端穿透，控制通道可选 tcp / kcp / tls
 - FTP 隧道自动改写 PASV/EPSV 与 PORT/EPRT，被动模式与主动模式都能正常传文件
+- SOCKS 隧道同时兼容 SOCKS5、SOCKS4 与 SOCKS4a，一个端口应付新老客户端
+- 内置 Shadowsocks（AEAD，aes-128-gcm / aes-256-gcm）加密代理，客户端直接用标准 SS 客户端连接
+- 内置 VPN 服务端部署计划：判定 PPTP / L2TP / IPsec / IKEv2 / SSTP 该走隧道还是边界机终结，并直接生成 accel-pppd 与 strongSwan 配置
 
 **没找到你想要的功能？不要紧，点击[进入文档](https://ehang-io.github.io/nps)查找吧**
 ## 快速开始
@@ -57,7 +60,7 @@ nps是一款轻量级、高性能、功能强大的**内网穿透**代理服务�
 
 nps默认配置文件使用了80，443，8080，8024端口
 
-80与443端口为域名解析模式默认端口
+80与443端口为域名解析模式默认端口（本机已跑 nginx 时请把这两项留空，见下方「与 Nginx 共存」）
 
 8080为web管理访问端口
 
@@ -81,6 +84,67 @@ nps默认配置文件使用了80，443，8080，8024端口
 - 执行启动命令，linux直接执行即可，windows将./npc换成npc.exe用cmd执行
 
 如果需要注册到系统服务可查看[注册到系统服务](https://ehang-io.github.io/nps/#/use?id=注册到系统服务)
+
+### 与 Nginx 共存（80/443 端口冲突）
+
+`http_proxy_port` / `https_proxy_port` 是 nps 自己**直接监听**的域名代理入口，默认就是 80/443，
+和同机 nginx 抢同一个口：谁后启动谁失败（nginx 侧是 `bind() to 0.0.0.0:80 failed (98: Address already in use)`）。
+0.29.1 起端口被占用只会跳过这一项监听并打印原因，不再让 nps 整个进程退出，但要让两者都正常跑，二选一：
+
+**A. nginx 占 80/443（推荐）** —— nps 只管隧道与后台：
+
+```ini
+# nps.conf：留空即不监听，域名代理交给 nginx
+http_proxy_port=
+https_proxy_port=
+web_port=8080
+```
+
+```nginx
+server {
+    listen 80;
+    server_name nps.example.com;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+```
+
+内网服务的域名映射改用 tcp 隧道（`mode=tcp`，端口随意如 18001），nginx 再加一个 `server_name`
+反代到 `127.0.0.1:18001` 即可。后台要挂到子路径时配 `web_base_url=/nps`，nginx 相应 `location /nps/`。
+
+**B. nps 占 80/443** —— nginx 挪到别的端口，nps 用 `allow_local_proxy=true`（后台域名编辑里选「转发到服务端本地」）
+把指定域名交回本地 nginx。适合只有 nps 一个入口、又想在服务端本地跑站点的场景。
+
+**注意：** `api_allow_ip` 在 nginx 反代下看到的是代理地址（默认 `127.0.0.1`），按代理所在机器填写。
+
+### 安全加固（升级必读）
+
+旧版本有四条靠「默认值 / 空值」就能打通的入口，0.29.0 起全部改掉，行为变化如下：
+
+| 配置 | 旧行为 | 现在的行为 |
+| --- | --- | --- |
+| `auth_key` 留空 | 签名退化成 `md5(timestamp)`，配合 `/auth/gettime` 即可免登录进后台 | 留空即关闭这条路径。想用签名登录/调旧接口，必须配一个足够随机的 `auth_key` |
+| `auth_crypt_key` 用默认值 | `/auth/getauthkey` 任何人都能取回 auth_key 密文，默认密钥一解就是明文 | 默认值（`1234567812345678` 等）直接拒绝响应，改为输出随机 IV |
+| 来源 IP | `/auth/getauthkey` 对全网开放 | 只对 `auth_ip` 开放，留空时仅允许本机回环 |
+| `public_vkey` 是弱口令 | 拿到 `123` 就能连上网桥，接管该客户端的全部公网端口 | 少于 8 位或命中弱口令表时启动即禁用该模式并打印错误 |
+
+升级检查清单：
+
+```ini
+# nps.conf
+web_password=<改成强口令>            # 默认 admin/123
+auth_key=<随机串>                    # 用签名接口才需要；不用就保持留空
+#auth_crypt_key=<16 位随机串>        # 只有需要 /auth/getauthkey 时才配
+#auth_ip=127.0.0.1,10.0.0.0/8
+#public_vkey=<至少 8 位随机串>       # 不需要配置文件模式就留空
+```
+
+`web_password`、`auth_key`、`public_vkey` 这些值不要复用示例里的 `123`、`test`，`nps` 启动时会对 `public_vkey` 做强校验，其它值请在后台「设置」页点「生成」按钮生成。
 
 ### FTP 隧道（被动模式 + 主动模式）
 FTP 的文件数据走另一条临时协商出来的数据连接，只转发控制通道只能登录、不能传文件。
@@ -109,7 +173,7 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/tunnels \
 同一个内网服务可以同时挂到多个 nps 节点，每个节点独立建链、独立重连：
 
 ```bash
-./npc -server=nps-a.example.com:8024,nps-b.example.com:8024 -vkey=123 -type=tcp
+./npc -server=nps-a.example.com:8024,nps-b.example.com:8024 -vkey=<客户端vkey> -type=tcp
 ```
 
 ```ini
@@ -117,10 +181,12 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/tunnels \
 [common]
 server_addr=nps-a.example.com:8024,nps-b.example.com:8024
 conn_type=tcp
-vkey=123
+vkey=<这个客户端的 vkey，从服务端客户端列表复制>
 ```
 
 各节点需使用相同的 `public_vkey`；第一个地址是主节点，`npc status` 只查询它。
+服务端若没配 `public_vkey`（0.29.0 起默认留空），这条命令要用服务端为具体客户端生成的 vkey，
+而不是一个自己编的短口令。
 
 ### REST API
 `/api/v1` 提供隧道、客户端、域名与状态的接口，默认关闭：先在 `nps.conf` 配置 `api_key`
@@ -134,7 +200,7 @@ vkey=123
 `npc` 也能开一个本地管理 API，用来查每个服务端的连接状态、增删服务端、改 `vkey` / `conn_type` 并热重连：
 
 ```bash
-./npc -server=nps.example.com:8024 -vkey=123 -api_addr=127.0.0.1:8089 -api_key=change-me
+./npc -server=nps.example.com:8024 -vkey=<客户端vkey> -api_addr=127.0.0.1:8089 -api_key=change-me
 curl -s -H "X-Api-Key: change-me" http://127.0.0.1:8089/api/v1/status
 ```
 
@@ -152,6 +218,74 @@ p2p_port=6000
 
 未配置时服务端不会开启 p2p，客户端日志会给出 `p2p is not enabled on this server, set p2p_port (and p2p_ip) in nps.conf`，此时走服务端中转，隧道本身仍可用。
 `p2p_ip` 留空会依次回退到 `public_ip`、`external_ip`；两者也都为空才会报错。
+
+### 代理与 VPN 隧道
+`nps` 不做 VPN 协议栈，它提供的是「把内网出口搬到公网端口」的能力，公网端口上能看到什么协议取决于隧道模式：
+
+| 隧道模式 | 公网端口上的协议 | 说明 |
+| --- | --- | --- |
+| `tcp` / `udp` | 任意 TCP / UDP | 承载 WireGuard（UDP）、OpenVPN、SOCKS、SS 等一切跑在 TCP/UDP 上的协议 |
+| `socks5` | SOCKS5 + SOCKS4 + SOCKS4a | 同一端口三种都收，账号密码可选 |
+| `shadowsocks` | Shadowsocks（AEAD 2017，TCP） | 加密方式填在「认证用户名」，密码填在「认证密码」 |
+| `httpProxy` / `https` | HTTP / HTTPS 代理 | 域名与端口代理 |
+
+- **WireGuard**：只跑 UDP。把内网机器（或服务端本机）的 UDP 端口用 `mode=udp` 隧道映射出来，peer 配 WireGuard 服务端公网地址即可；`nps` 不解析报文，密钥与 peer 配置仍在 WireGuard 侧。
+- **PPTP**：控制连接是 TCP 1723，数据面走 GRE（IP 协议 47）。GRE 既不是 TCP 也不是 UDP，隧道载不动它，因此需要公网侧机器有真实 IP 并放行 GRE——这种场景请直接把 PPTP 服务端放在边界机上，`nps` 无法中转。具体做法与替代方案见下面的 [VPN 服务端](#vpn-服务端pptp--l2tp--ipsec--ikev2--sstp)。
+- **SOCKS / SOCKS5**：`mode=socks5` 的端口同时兼容三种 SOCKS 版本，客户端写 `socks4`、`socks4a`、`socks5` 都能连；不填账号密码时不做认证。
+- **Shadowsocks**：`mode=shadowsocks`，密码与加密方式来自隧道的认证用户名/密码字段，只支持 `aes-256-gcm` 与 `aes-128-gcm`（`chacha20-ietf-poly1305` 需要额外依赖，暂未提供）。不支持 SS 的 UDP 转发。
+
+```bash
+# 建一个 shadowsocks 隧道：8388 端口，密码 s3cret
+curl -s -X POST http://127.0.0.1:8080/api/v1/tunnels \
+  -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
+  -d '{"client_id":2,"mode":"shadowsocks","port":8388,
+       "auth_user":"aes-256-gcm","auth_pass":"s3cret"}'
+```
+
+客户端侧用任意标准 SS 客户端连 `服务端IP:8388`，加密方式与密码同上即可访问内网。
+
+### VPN 服务端（PPTP / L2TP / IPsec / IKEv2 / SSTP）
+`nps` 仍然不实现 VPN 协议栈——GRE 与原生 ESP 既不是 TCP 也不是 UDP，隧道里没有能装下它们的封装——但它能算清每个协议该怎么落地，并把服务端配置生成出来：
+
+| 协议 | 数据面 | 承载方式 | 服务端实现 |
+| --- | --- | --- | --- |
+| `sstp` | TLS 上的 PPP（TCP 443） | 一条 `mode=tcp` 隧道透传 | accel-pppd |
+| `ikev2` | IKE UDP 500 + ESP over UDP 4500 | 两条 `mode=udp` 隧道 | strongSwan |
+| `l2tp` | L2TP UDP 1701 + IPsec NAT-T 4500 | 三条 `mode=udp` 隧道 | accel-pppd + strongSwan |
+| `pptp` | GRE（IP 协议 47） | 无法透传，边界机终结 | accel-pppd |
+| `ipsec` | 原生 ESP（IP 协议 50） | 无法透传，边界机终结 | strongSwan |
+
+两个接口：
+
+```bash
+# 每个协议的端口要求与限制说明
+curl -s -H "Authorization: Bearer $API_KEY" http://127.0.0.1:8080/api/v1/vpn/protocols
+
+# 生成 SSTP 部署计划：隧道清单 + accel-ppp.conf + 操作步骤 + 提示
+curl -s -X POST http://127.0.0.1:8080/api/v1/vpn/plan \
+  -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
+  -d '{"protocol":"sstp","public_host":"vpn.example.com","target":"192.168.1.10:443",
+       "pool":"192.168.100.0/24","users":[{"name":"alice","password":"s3cret"}]}'
+```
+
+返回的 `tunnels` 是要在 `nps` 上建的映射，`files` 是可直接落盘的配置文本，`steps` 是命令与顺序，`warnings` 列出容易踩的坑。接口只计算、不落盘也不启动进程：写 `/etc` 和重启服务需要 root，交给部署脚本更合适。
+
+三个最常踩的坑：
+- **证书 SAN**：SSTP 与 IKEv2 的证书必须覆盖客户端实际连接的地址，不一致时 Windows 直接报证书无效，不会降级。
+- **PPTP 只放行 1723**：GRE 没有端口，防火墙要按 IP 协议 47 放行，否则「拨号成功但打不开网页」。
+- **IKEv2 只映射 500**：NAT 后面的客户端一定走 NAT-T，缺 4500 就是协商成功、数据不通。
+
+PPTP 客户端在 NAT 后面时 GRE 大概率被丢弃，多客户端尤其明显；需要老设备兼容就用 `sstp`（Windows 自带客户端），新客户端直接用 `ikev2`。
+
+#### 资源占用与长时间在线
+
+生成的配置默认按「长期挂着」调过，不用自己再补：
+
+- **strongSwan 侧**：`mobike = yes` 让客户端换网（Wi-Fi ↔ 4G）时 SA 跟着迁移而不是整条重连；`dpd_delay=30s` / `dpd_timeout=90s` 判定掉线，死 SA 不会长期占着地址池；IKE SA 4 小时、子 SA 1 小时重协商，`over_time` / `rand_time` 把重协商摊开，避免一批客户端同时重协商把 CPU 顶上去。
+- **accel-pppd 侧**：`verbose=0`（连接数上千后写会话日志的开销很明显，排查时才临时改 1）；`thread-count` 默认 4，几十个客户端的小机器调到 2 更省内存；`single-session=replace` 让同账号重复拨号替换旧会话，多设备共用账号需要改成 `allow` 或给每台设备单独开账号。
+- **隧道侧**：`mode=udp` 按来源地址维护会话，空闲 120 秒回收；单任务同时处理的报文有上限（1024），超出按 UDP 语义丢包，不会让 goroutine 随流量无限增长。**不要关掉客户端的 NAT-T keepalive**（Windows 与 strongSwan 默认 20~30 秒一次）：SA 建成后数据面可能长时间安静，keepalive 停了映射就会被回收，客户端下次发包只能重连。
+- **0.30.0 修掉的一个老问题**：此前任何安静 5 秒的连接都会被客户端侧收尾逻辑掐断（包括 SSH、RDP、数据库这类空闲长连接，以及 UDP 隧道映射）。现在只有「一个方向已经结束」时才按空闲收尾，安静不再等于断开。
+- 计划里的 `steps` 会带上 `logrotate` 配置：`/var/log/accel-ppp` 长期不轮转会写满磁盘。
 
 ### 配置
 - 客户端连接后，在web中配置对应穿透服务即可

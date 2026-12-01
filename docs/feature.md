@@ -452,3 +452,140 @@ auto_reconnection=true
 
 新增分组标题的词条位于 `web/static/page/languages.xml`（`word-group-overview`、`word-group-node`、`word-group-tunnel`、`word-group-support`），需要其它语言时按同样格式补充即可。
 
+## 加密代理与 VPN 隧道
+
+`nps` 只是把内网出口搬到公网端口，不做 VPN 协议栈，公网端口上跑什么由隧道模式决定。
+
+### SOCKS4 / SOCKS4a / SOCKS5 同端口
+
+`socks5` 模式的端口在读取首字节后判断版本：`0x05` 走 SOCKS5 协商，`0x04` 走 SOCKS4/4a。
+SOCKS4a 的域名（IP 为 `0.0.0.x` 时跟在 USERID 后面）同样解析，`BIND` 等非 `CONNECT` 命令按协议返回 `0x5b` 拒绝。
+隧道配置了用户名密码时只对 SOCKS5 做认证，SOCKS4 没有认证字段，协议本身不支持。
+
+### Shadowsocks
+
+`shadowsocks` 模式实现的是 AEAD 2017 的 TCP 流（`salt` + 分块加解密），纯标准库实现，不引入第三方依赖：
+
+- 加密方式与密码取自隧道的「认证用户名 / 认证密码」字段，可选 `aes-256-gcm`（默认）与 `aes-128-gcm`
+- 主密钥用 shadowsocks 的 `EVP_BytesToKey`（MD5 迭代）派生，再用 HKDF-SHA1 与 `salt` 派生子密钥；回程使用服务端自己生成的 `salt`
+- 首块明文是 SOCKS5 格式的目标地址（IPv4 / IPv6 / 域名），解析后经隧道转发到内网
+- 只支持 TCP，不支持 SS 的 UDP 转发；`chacha20-ietf-poly1305` 需要 `golang.org/x/crypto`，当前不支持
+
+```bash
+# web 中：穿透管理 -> 新增 -> 类型选 Shadowsocks 代理，端口 8388，
+# 认证用户名填 aes-256-gcm，认证密码填 s3cret
+```
+
+客户端用任意标准 SS 客户端连 `服务端IP:8388`，加密方式与密码同上。
+
+### WireGuard 与 PPTP
+
+- **WireGuard** 只跑 UDP，用 `mode=udp` 隧道把 UDP 端口映射出来即可，`nps` 不解析报文，密钥与 peer 都在 WireGuard 侧配置。
+- **PPTP** 的数据面是 GRE（IP 协议 47），既不是 TCP 也不是 UDP，隧道无法承载；需要公网侧机器有真实 IP 并放行 GRE，`nps` 不能中转。
+
+### VPN 服务端部署计划（PPTP / L2TP / IPsec / IKEv2 / SSTP）
+
+`server/vpn` 做的是判定与生成，不碰协议栈：它在启动前就算清一个协议能不能走隧道，然后把 accel-pppd / strongSwan 的配置写出来交给成熟实现去跑。这样 PPTP 与 IPsec 能真正跑起来，而不是留一个收不到报文的占位实现。
+
+| 协议 | 数据面 | 承载方式 | 服务端实现 |
+| --- | --- | --- | --- |
+| `sstp` | PPP over TLS（TCP 443） | 一条 `mode=tcp` 隧道 | accel-pppd |
+| `ikev2` | IKE UDP 500 + ESP over UDP 4500 | 两条 `mode=udp` 隧道 | strongSwan |
+| `l2tp` | L2TP UDP 1701 + IPsec NAT-T 4500 | 三条 `mode=udp` 隧道 | accel-pppd + strongSwan |
+| `pptp` | GRE（IP 协议 47） | 无法透传，`edge-only` | accel-pppd |
+| `ipsec` | 原生 ESP（IP 协议 50） | 无法透传，`edge-only` | strongSwan |
+
+- `Protocols()` 返回能力表，`Lookup()` 按名字取，两者都不依赖运行环境，web 与文档共用同一份定义
+- `BuildPlan()` 先判定 `transport`：`nps-tunnel` 才生成 `tunnels` 清单，`edge-only` 直接给出 `warnings`，避免用户照着映射出一个收不到 GRE/ESP 的端口
+- 地址池按 CIDR 推算网关与池边界（网关取第一个地址，池从第二个地址到广播前一个），`/30` 这种放不下网关加客户端的直接报错
+- `accelConf()` 只生成 PPP 层配置（`[pptp]` / `[l2tp]` / `[sstp]` + `[ip-pool]` + `[chap-secrets]`），IPsec 参数一律留给 `swanctlConf()`
+- `swanctlConf()` 中 `ikev2` 用 EAP-MSCHAPv2 + `pools`，`ipsec` 用 IKEv1 PSK 并写死 `forceencaps = yes`（没有 NAT-T 时原生 ESP 出不了隧道）
+- 接口只返回配置文本与步骤，不写 `/etc`、不启动进程：这些需要 root，放在部署脚本里更安全
+- 生成物默认按长期在线调过：`swanctlConf()` 固定写 `mobike`（IKEv2 换网不重连）、`dpd_delay`/`dpd_timeout`（死 SA 不占地址池）、`rekey_time`/`over_time`/`rand_time`（重协商摊开，不集体重协商）；`accelConf()` 固定 `verbose=0`、`thread-count` 随规模调、`single-session=replace`
+- 承载方式是 `mode=udp` 的协议，`warnings` 里会说明 nps 侧的空闲会话回收（120 秒）与客户端 NAT-T keepalive 的关系：keepalive 关掉后 SA 建成再静默，映射会被回收
+
+### 空闲连接被误杀（长连稳定性，0.30.0 已修）
+
+真正的元凶不在 UDP 层，而在 `lib/goroutine/pool.go` 的 `keepAliveTail`：它每 5 秒检查最近一次写入时间，连续 `closeLingerAfterEOF`（5 秒）没有流量就关闭两端。本意是「一端已经 EOF、响应也发完了，别让连接继续占 fd」，但实现里没有判断「是否已经有一端结束」，于是**任何**安静 5 秒的连接都会被掐断：
+
+- UDP 隧道：会话建立后 7 秒左右读循环收到 EOF，会话被销毁，下一包重建映射。对 IKEv2/L2TP 的 NAT-T 通道影响最直接——SA 建成后数据面可能长时间没有业务报文，映射一拆，客户端下次发包从新端口进来，只有 MOBIKE 能救回来，否则整条重连
+- TCP 隧道：SSH、RDP、数据库连接、WebSocket 这类空闲超过 5 秒的长连接同样被断开（实测空闲 10 秒后第二轮收发超时）
+
+现在的处理：
+
+- `connGroup` 增加 `finished` 计数，`copyConnGroup` 结束时自增；`keepAliveTail` 只在 `finished > 0`（某个方向已结束）时才按空闲收尾，两个方向都活跃时安静不算结束
+- `server/proxy/udp.go` 同步去掉下行读超时：底层 mux 的超时错误与 `io.EOF` 无法区分，留着超时就会把安静的会话当失效；会话是否过期统一交给 sweeper 按 `udpSessionIdleTimeout`（120 秒）判定，它关掉 target 后读循环立即退出，不会泄漏
+- 每包一个 goroutine，用 `udpMaxInflight`（1024）信号量限流：处理不过来直接丢包（UDP 语义允许），避免流量突增时 goroutine 与缓冲区无限堆积
+
+判定实验（同一条隧道复用同一 source port，模拟真实客户端）：
+
+- 修复前：`New udp connection` 出现在发包时，7 秒后就打印 `udp session closed ... err EOF`，静默 65 秒后第二包又建一次会话；TCP 侧空闲 10 秒后 `closed by peer`，第二轮超时
+- 修复后：整轮 65 秒静默期间只有一次 `New udp connection`，第二包复用同一会话；TCP 侧空闲 10 秒后仍正常收发
+- 空闲会话仍会被回收：静默 200 秒（> 120 秒阈值，且跨过一轮 sweeper 扫描）后第二包重新建立会话并正常收发，说明映射不会无限期占着连接槽
+
+```bash
+# 生成的 swanctl 片段（ikev2）
+curl -s -X POST http://127.0.0.1:8080/api/v1/vpn/plan \
+  -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
+  -d '{"protocol":"ikev2","public_host":"vpn.example.com","target":"192.168.1.10",
+       "users":[{"name":"alice","password":"s3cret"}]}'
+```
+
+## 后台鉴权的默认值陷阱（0.29.0 已修）
+
+0.29.0 之前，后台鉴权有几条路是「配置留空 / 用默认值」就能走通的，公开资料里也有对应的复现方式：
+
+```text
+路径一（auth_key 留空）
+GET  /auth/gettime                      -> 拿到服务端时间 ts
+POST /client/list?auth_key=md5(ts)&timestamp=ts
+                                        -> Prepare 里 md5(""+ts) 与参数相等，直接当成管理员
+
+路径二（auth_crypt_key 还是默认值）
+POST /auth/getauthkey                   -> 返回 hex(AES-CBC(auth_key, IV=key))
+                                        默认 key 公开在 conf 与文档里，解出 auth_key
+POST /client/list?auth_key=md5(auth_key+ts)&timestamp=ts
+                                        -> 同上，并且能读到所有客户端的 VerifyKey
+```
+
+修法：
+
+- `verifyAuthKey()`（`web/controllers/base.go`）：`auth_key` 为空时直接返回 false，不再退化成 `md5(timestamp)`；时间窗 20 秒；比对改用 `subtle.ConstantTimeCompare`。
+- `AuthController.GetAuthKey()`（`web/controllers/auth.go`）：`auth_key` 未配置不返回任何东西；`auth_crypt_key` 必须是 16 位且不在弱口令表里；来源必须在 `auth_ip` 内（留空只允许回环）；密文改用随机 IV，并在响应里带 `iv` 字段。
+- `crypt.AesEncrypt`：IV 固定等于密钥（等价 ECB）的那个函数标记为 Deprecated，新增 `AesEncryptRandomIV` / `AesDecryptWithIV`；`PKCS5UnPadding` 补上逐字节校验与越界判断，`cbcDecrypt` 挡住不是块大小整数倍的输入（`CryptBlocks` 遇到这种输入会 panic）。
+- `public_vkey`：少于 8 位或命中弱口令表（`123`、`12345678`、`test` 等）时启动即禁用该模式并打错误日志，而不是带着弱口令继续跑；vkey 的 md5 比对改为常量时间。
+
+## 域名代理端口被占用导致进程退出（0.29.1 已修）
+
+同机跑 nginx 时两边默认都要 80/443。nginx 先起来后 nps 抢不到端口，
+`server/proxy/http.go` 在 goroutine 里打一行错误就 `os.Exit(0)`，整个进程连同 web 管理一起消失
+（退出码 0，systemd 还认为它正常退出，所以不会重启）：
+
+```text
+[E] listen tcp 0.0.0.0:80: bind: address already in use
+```
+
+修法：
+
+- `http.go` 的 `Start()` 改成同步取 listener：端口不可用只跳过这一项并打印可操作日志
+  （换端口，或留空交给 nginx 反代 `web_port`），http 与 https 都起不来才返回错误；
+- `server.go` 的 `AddTask()` 在打错误日志前对 `t.Client` 判空——域名代理与 web 管理任务没有 Client，
+  原来这条路径会空指针 panic，把进程真正打死；
+- `tcp.go` 的 `WebServer.Start()` 在 web 端口不可用时给出同样的定位信息，不再只说
+  "Web management startup failure"。
+
+复现与复验（`http_proxy_ip` 指向一个不属于本机的地址即可稳定触发 bind 失败）：
+
+```bash
+http_proxy_ip=10.255.255.254 http_proxy_port=18081 web_port=18083 ./nps
+# 0.29.0：进程退出，18083 连不上
+# 0.29.1：进程存活，18083 后台返回 200，日志说明域名代理已关闭以及怎么改
+```
+
+同机有 nginx 时请把 `http_proxy_port`、`https_proxy_port` 留空，由 nginx 反代 `web_port`，
+详见 `README_zh.md`「与 Nginx 共存」。
+
+
+
+
+

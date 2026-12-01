@@ -19,22 +19,24 @@ import (
 const closeLingerAfterEOF = 5 * time.Second
 
 type connGroup struct {
-	src  io.ReadWriteCloser
-	dst  io.ReadWriteCloser
-	wg   *sync.WaitGroup
-	n    *int64
-	last *int64 //最近一次成功写入的 unix nano，用于空闲判定
-	eof  *int32 //任一方向已经正常结束写
+	src      io.ReadWriteCloser
+	dst      io.ReadWriteCloser
+	wg       *sync.WaitGroup
+	n        *int64
+	last     *int64 //最近一次成功写入的 unix nano，用于空闲判定
+	eof      *int32 //任一方向已经正常结束写
+	finished *int32 //该方向已结束（EOF 或出错），两个方向共享
 }
 
-func newConnGroup(dst, src io.ReadWriteCloser, wg *sync.WaitGroup, n, last *int64, eof *int32) connGroup {
+func newConnGroup(dst, src io.ReadWriteCloser, wg *sync.WaitGroup, n, last *int64, eof, finished *int32) connGroup {
 	return connGroup{
-		src:  src,
-		dst:  dst,
-		wg:   wg,
-		n:    n,
-		last: last,
-		eof:  eof,
+		src:      src,
+		dst:      dst,
+		wg:       wg,
+		n:        n,
+		last:     last,
+		eof:      eof,
+		finished: finished,
 	}
 }
 
@@ -42,6 +44,9 @@ func copyConnGroup(group interface{}) {
 	cg, ok := group.(connGroup)
 	if !ok {
 		return
+	}
+	if cg.finished != nil {
+		defer atomic.AddInt32(cg.finished, 1)
 	}
 	onWrite := func(int) {
 		if cg.last != nil {
@@ -88,14 +93,15 @@ func copyConns(group interface{}) {
 	wg := new(sync.WaitGroup)
 	wg.Add(2)
 	var in, out, last int64
+	var finished int32
 	atomic.StoreInt64(&last, time.Now().UnixNano())
 	// mux 连接不支持半关闭，eof 传 nil：一半 EOF 后由 keepAliveTail 按空闲收尾
-	_ = connCopyPool.Invoke(newConnGroup(conns.conn1, conns.conn2, wg, &in, &last, nil))
+	_ = connCopyPool.Invoke(newConnGroup(conns.conn1, conns.conn2, wg, &in, &last, nil, &finished))
 	// outside to mux : incoming
-	_ = connCopyPool.Invoke(newConnGroup(conns.conn2, conns.conn1, wg, &out, &last, nil))
+	_ = connCopyPool.Invoke(newConnGroup(conns.conn2, conns.conn1, wg, &out, &last, nil, &finished))
 	// mux to outside : outgoing
 	done := make(chan struct{})
-	go keepAliveTail(conns.conn1, conns.conn2, &last, done)
+	go keepAliveTail(conns.conn1, conns.conn2, &last, &finished, done)
 	wg.Wait()
 	close(done)
 	//两个方向都结束了必须关闭连接：原实现只统计流量没有关闭，
@@ -109,9 +115,10 @@ func copyConns(group interface{}) {
 }
 
 // keepAliveTail 处理「一端已经 EOF，另一端还在回传数据」的收尾。
-// 只要还有数据流动就继续等，连续 closeLingerAfterEOF 没有流量就关闭双方，
-// 避免连接在响应结束后长时间挂着。
-func keepAliveTail(a, b io.Closer, last *int64, done <-chan struct{}) {
+// 只有某个方向已经结束（finished>0）后才按空闲收尾：两个方向都还在正常转发时，
+// 安静并不代表连接结束 —— SSH 会话、WebSocket、UDP 隧道映射都会长时间没有报文，
+// 按 5 秒空关闭会把它们全部误杀（UDP 隧道表现为「安静几秒后映射消失」）。
+func keepAliveTail(a, b io.Closer, last *int64, finished *int32, done <-chan struct{}) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	lastSeen := atomic.LoadInt64(last)
@@ -121,6 +128,12 @@ func keepAliveTail(a, b io.Closer, last *int64, done <-chan struct{}) {
 		case <-done:
 			return
 		case <-ticker.C:
+			if atomic.LoadInt32(finished) == 0 {
+				//两个方向都还在跑：没有数据只是安静，不是结束
+				lastSeen = atomic.LoadInt64(last)
+				idleSince = time.Now()
+				continue
+			}
 			cur := atomic.LoadInt64(last)
 			if cur != lastSeen {
 				lastSeen = cur
@@ -130,7 +143,7 @@ func keepAliveTail(a, b io.Closer, last *int64, done <-chan struct{}) {
 			if time.Since(idleSince) < closeLingerAfterEOF {
 				continue
 			}
-			//两个方向都没有新数据了，直接收工
+			//一个方向已结束，另一个方向也连续空闲，直接收工
 			closeQuietly(a)
 			closeQuietly(b)
 			return

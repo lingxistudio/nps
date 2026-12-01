@@ -15,6 +15,7 @@
                                 <span id="casehttpProxy" langtag="info-casehttpproxy"></span>
                                 <span id="caseftp" langtag="info-caseftp"></span>
                                 <span id="casesocks5" langtag="info-casesocks5"></span>
+                                <span id="caseshadowsocks" langtag="info-caseshadowsocks"></span>
                                 <span id="casesecret" langtag="info-casesecret"></span>
                                 <span id="casep2p" langtag="info-casep2p"></span>
                                 <span id="casefile" langtag="info-casefile"></span>
@@ -25,6 +26,7 @@
                                 <option value="httpProxy" langtag="scheme-httpProxy"></option>
                                 <option value="ftp" langtag="scheme-ftp"></option>
                                 <option value="socks5" langtag="scheme-socks5"></option>
+                                <option value="shadowsocks" langtag="scheme-shadowsocks"></option>
                                 <option value="secret" langtag="scheme-secret"></option>
                                 <option value="p2p" langtag="scheme-p2p"></option>
                                 {{/*<option value="file" langtag="scheme-file"></option>*/}}
@@ -173,6 +175,7 @@
     arr["tcp"] = ["port", "target", "local_proxy", "client_id", "server_ip", "ip_acl", "ip_deny", "conn_rate", "auth_user", "auth_pass", "tls"]
     arr["udp"] = ["port", "target", "local_proxy", "client_id", "server_ip", "ip_acl", "ip_deny", "conn_rate"]
     arr["socks5"] = ["port", "client_id", "server_ip", "ip_acl", "ip_deny", "conn_rate"]
+    arr["shadowsocks"] = ["port", "client_id", "server_ip", "ip_acl", "ip_deny", "conn_rate", "auth_user", "auth_pass"]
     arr["httpProxy"] = ["port", "client_id", "server_ip", "ip_acl", "ip_deny", "conn_rate"]
     arr["ftp"] = ["port", "target", "local_proxy", "client_id", "server_ip", "ip_acl", "ip_deny", "conn_rate", "auth_user", "auth_pass", "tls"]
     arr["secret"] = ["target", "password", "client_id", "server_ip"]

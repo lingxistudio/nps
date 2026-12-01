@@ -1,8 +1,8 @@
 package controllers
 
 import (
+	"crypto/subtle"
 	"html"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -20,7 +20,7 @@ type BaseController struct {
 	actionName     string
 }
 
-//初始化参数
+// 初始化参数
 func (s *BaseController) Prepare() {
 	s.Data["web_base_url"] = beego.AppConfig.String("web_base_url")
 	controllerName, actionName := s.GetControllerAndAction()
@@ -29,17 +29,14 @@ func (s *BaseController) Prepare() {
 	// web api verify
 	// param 1 is md5(authKey+Current timestamp)
 	// param 2 is timestamp (It's limited to 20 seconds.)
-	md5Key := s.getEscapeString("auth_key")
-	timestamp := s.GetIntNoErr("timestamp")
-	configKey := beego.AppConfig.String("auth_key")
-	timeNowUnix := time.Now().Unix()
-	if !(md5Key != "" && (math.Abs(float64(timeNowUnix-int64(timestamp))) <= 20) && (crypt.Md5(configKey+strconv.Itoa(timestamp)) == md5Key)) {
-		if s.GetSession("auth") != true {
-			s.Redirect(beego.AppConfig.String("web_base_url")+"/login/index", 302)
-		}
-	} else {
+	// 注意：auth_key 未配置时这条认证路径必须整体关闭。退化成 md5(时间戳) 后，
+	// 任何人取到服务端时间就能算出签名，直接免登录进后台（历史未授权访问漏洞）。
+	if verifyAuthKey(beego.AppConfig.String("auth_key"), s.getEscapeString("auth_key"), int64(s.GetIntNoErr("timestamp"))) {
 		s.SetSession("isAdmin", true)
 		s.Data["isAdmin"] = true
+	} else if s.GetSession("auth") != true {
+		s.Redirect(beego.AppConfig.String("web_base_url")+"/login/index", 302)
+		return
 	}
 	if s.GetSession("isAdmin") != nil && !s.GetSession("isAdmin").(bool) {
 		s.Ctx.Input.SetData("client_id", s.GetSession("clientId").(int))
@@ -62,7 +59,7 @@ func (s *BaseController) Prepare() {
 	s.Data["allow_user_change_username"], _ = beego.AppConfig.Bool("allow_user_change_username")
 }
 
-//加载模板
+// 加载模板
 func (s *BaseController) display(tpl ...string) {
 	s.Data["web_base_url"] = beego.AppConfig.String("web_base_url")
 	var tplname string
@@ -86,19 +83,19 @@ func (s *BaseController) display(tpl ...string) {
 	s.TplName = tplname
 }
 
-//错误
+// 错误
 func (s *BaseController) error() {
 	s.Data["web_base_url"] = beego.AppConfig.String("web_base_url")
 	s.Layout = "public/layout.html"
 	s.TplName = "public/error.html"
 }
 
-//getEscapeString
+// getEscapeString
 func (s *BaseController) getEscapeString(key string) string {
 	return html.EscapeString(s.GetString(key))
 }
 
-//去掉没有err返回值的int
+// 去掉没有err返回值的int
 func (s *BaseController) GetIntNoErr(key string, def ...int) int {
 	strv := s.Ctx.Input.Query(key)
 	if len(strv) == 0 && len(def) > 0 {
@@ -108,7 +105,7 @@ func (s *BaseController) GetIntNoErr(key string, def ...int) int {
 	return val
 }
 
-//获取去掉错误的bool值
+// 获取去掉错误的bool值
 func (s *BaseController) GetBoolNoErr(key string, def ...bool) bool {
 	strv := s.Ctx.Input.Query(key)
 	if len(strv) == 0 && len(def) > 0 {
@@ -118,21 +115,21 @@ func (s *BaseController) GetBoolNoErr(key string, def ...bool) bool {
 	return val
 }
 
-//ajax正确返回
+// ajax正确返回
 func (s *BaseController) AjaxOk(str string) {
 	s.Data["json"] = ajax(str, 1)
 	s.ServeJSON()
 	s.StopRun()
 }
 
-//ajax错误返回
+// ajax错误返回
 func (s *BaseController) AjaxErr(str string) {
 	s.Data["json"] = ajax(str, 0)
 	s.ServeJSON()
 	s.StopRun()
 }
 
-//组装ajax
+// 组装ajax
 func ajax(str string, status int) map[string]interface{} {
 	json := make(map[string]interface{})
 	json["status"] = status
@@ -140,7 +137,7 @@ func ajax(str string, status int) map[string]interface{} {
 	return json
 }
 
-//ajax table返回
+// ajax table返回
 func (s *BaseController) AjaxTable(list interface{}, cnt int, recordsTotal int, kwargs map[string]interface{}) {
 	json := make(map[string]interface{})
 	json["rows"] = list
@@ -157,7 +154,7 @@ func (s *BaseController) AjaxTable(list interface{}, cnt int, recordsTotal int, 
 	s.StopRun()
 }
 
-//ajax table参数
+// ajax table参数
 func (s *BaseController) GetAjaxParams() (start, limit int) {
 	return s.GetIntNoErr("offset"), s.GetIntNoErr("limit")
 }
@@ -168,6 +165,29 @@ func (s *BaseController) SetInfo(name string) {
 
 func (s *BaseController) SetType(name string) {
 	s.Data["type"] = name
+}
+
+// authKeyWindow 是 auth_key 签名允许的时间戳偏差（秒）
+const authKeyWindow int64 = 20
+
+// verifyAuthKey 校验 md5(auth_key + timestamp) 签名。
+// 关键点：configKey 为空表示没有配置 auth_key，此时必须整体关掉这条路，
+// 因为签名就退化成 md5(timestamp)——服务端时间可从 /auth/gettime 拿到，
+// 任何访问者都能算出来并通过校验，从而免登录进入后台。
+// 签名比对用常量时间比较，避免按响应时间逐字节猜。
+func verifyAuthKey(configKey, signedKey string, timestamp int64) bool {
+	if configKey == "" || signedKey == "" || timestamp <= 0 {
+		return false
+	}
+	diff := time.Now().Unix() - timestamp
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff > authKeyWindow {
+		return false
+	}
+	want := crypt.Md5(configKey + strconv.FormatInt(timestamp, 10))
+	return subtle.ConstantTimeCompare([]byte(want), []byte(strings.ToLower(signedKey))) == 1
 }
 
 func (s *BaseController) CheckUserAuth() {

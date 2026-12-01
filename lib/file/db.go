@@ -22,7 +22,7 @@ var (
 	once sync.Once
 )
 
-//init csv from file
+// init csv from file
 func GetDb() *DbUtils {
 	once.Do(func() {
 		jsonDb := NewJsonDb(common.GetRunPath())
@@ -34,7 +34,7 @@ func GetDb() *DbUtils {
 	return Db
 }
 
-//GetMapKeys 传指针，避免复制 sync.Map 内部的锁
+// GetMapKeys 传指针，避免复制 sync.Map 内部的锁
 func GetMapKeys(m *sync.Map, isSort bool, sortKey, order string) (keys []int) {
 	if sortKey != "" && isSort {
 		return sortClientByKey(m, sortKey, order)
@@ -78,7 +78,9 @@ func (s *DbUtils) GetIdByVerifyKey(vKey string, addr string) (id int, err error)
 	var exist bool
 	s.JsonDb.Clients.Range(func(key, value interface{}) bool {
 		v := value.(*Client)
-		if common.Getverifyval(v.VerifyKey) == vKey && v.Status {
+		// vkey 的校验值直接决定谁能挂到这个客户端上，比对用常量时间，
+		// 避免按握手耗时的差异逐字节推出 md5
+		if common.IsMd5Equal(common.Getverifyval(v.VerifyKey), vKey) && v.Status {
 			v.Addr = common.GetIpByAddr(addr)
 			id = v.Id
 			exist = true
@@ -122,7 +124,7 @@ func (s *DbUtils) DelTask(id int) error {
 	return nil
 }
 
-//md5 password
+// md5 password
 func (s *DbUtils) GetTaskByMd5Password(p string) (t *Tunnel) {
 	s.JsonDb.Tasks.Range(func(key, value interface{}) bool {
 		if crypt.Md5(value.(*Tunnel).Password) == p {
@@ -293,7 +295,7 @@ func (s *DbUtils) GetClientIdByVkey(vkey string) (id int, err error) {
 	var exist bool
 	s.JsonDb.Clients.Range(func(key, value interface{}) bool {
 		v := value.(*Client)
-		if crypt.Md5(v.VerifyKey) == vkey {
+		if common.IsMd5Equal(crypt.Md5(v.VerifyKey), vkey) {
 			exist = true
 			id = v.Id
 			return false
@@ -316,7 +318,7 @@ func (s *DbUtils) GetHostById(id int) (h *Host, err error) {
 	return
 }
 
-//get key by host from x
+// get key by host from x
 func (s *DbUtils) GetInfoByHost(host string, r *http.Request) (h *Host, err error) {
 	var hosts []*Host
 	//Handling Ported Access

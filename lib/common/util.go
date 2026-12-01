@@ -22,7 +22,7 @@ import (
 	"ehang.io/nps/lib/crypt"
 )
 
-//Get the corresponding IP address through domain name
+// Get the corresponding IP address through domain name
 func GetHostByName(hostname string) string {
 	if !DomainCheck(hostname) {
 		return hostname
@@ -38,18 +38,18 @@ func GetHostByName(hostname string) string {
 	return ""
 }
 
-//预编译的正则，避免每次调用 DomainCheck 都重新编译
+// 预编译的正则，避免每次调用 DomainCheck 都重新编译
 var (
 	domainLineRegexp   = regexp.MustCompile(`^((http://)|(https://))?([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}(/)`)
 	domainNoLineRegexp = regexp.MustCompile(`^((http://)|(https://))?([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}`)
 )
 
-//Check the legality of domain
+// Check the legality of domain
 func DomainCheck(domain string) bool {
 	return domainLineRegexp.MatchString(domain) || domainNoLineRegexp.MatchString(domain)
 }
 
-//Check if the Request request is validated
+// Check if the Request request is validated
 func CheckAuth(r *http.Request, user, passwd string) bool {
 	s := strings.SplitN(r.Header.Get("Authorization"), " ", 2)
 	if len(s) != 2 {
@@ -74,7 +74,7 @@ func CheckAuth(r *http.Request, user, passwd string) bool {
 	return userOK && passOK
 }
 
-//get bool by str
+// get bool by str
 func GetBoolByStr(s string) bool {
 	switch s {
 	case "1", "true":
@@ -83,7 +83,7 @@ func GetBoolByStr(s string) bool {
 	return false
 }
 
-//get str by bool
+// get str by bool
 func GetStrByBool(b bool) string {
 	if b {
 		return "1"
@@ -91,21 +91,61 @@ func GetStrByBool(b bool) string {
 	return "0"
 }
 
-//int
+// int
 func GetIntNoErrByStr(str string) int {
 	i, _ := strconv.Atoi(strings.TrimSpace(str))
 	return i
 }
 
-//Get verify value
+// Get verify value
 func Getverifyval(vkey string) string {
 	return crypt.Md5(vkey)
 }
 
-//Change headers and host of request
-//maxForwardedForEntries 限制 X-Forwarded-For 链的最大长度。
-//客户端可以自己伪造这个头，若不限制，后端会拿到一条无限增长的链，
-//既有 header 放大风险，也会把链路上每一跳的内网地址一起泄露给业务端。
+// weakSecrets 是默认配置与文档里公开出现过的密钥值。
+// 用这些值等于没有密钥：任何看过仓库或扫描报告的人都能直接拿来用。
+var weakSecrets = map[string]bool{
+	"123": true, "1234": true, "12345": true, "123456": true, "1234567": true,
+	"12345678": true, "123456789": true, "1234567890": true,
+	"1234567812345678": true, "0123456789abcdef": true, "0000000000000000": true,
+	"1234abcd": true, "abcdefgh": true, "password": true, "passwd": true,
+	"admin": true, "test": true, "nps": true, "npc": true, "secret": true,
+	"changeme": true, "change_me": true, "public_vkey": true,
+}
+
+// IsWeakSecret 判断一个密钥是否可被公开资料直接得到：空、命中弱口令表，
+// 或者整串都是同一个字符（如 aaaaaaaa）。
+func IsWeakSecret(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return true
+	}
+	if weakSecrets[strings.ToLower(s)] {
+		return true
+	}
+	allSame := true
+	for i := 1; i < len(s); i++ {
+		if s[i] != s[0] {
+			allSame = false
+			break
+		}
+	}
+	return allSame
+}
+
+// IsMd5Equal 以常量时间比较两个 md5 十六进制串。
+// 直接 == 比会在第一个不同字符处提前返回，理论上能靠耗时差逐字节逼近出正确 md5。
+func IsMd5Equal(a, b string) bool {
+	if len(a) == 0 || len(a) != len(b) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(strings.ToLower(a)), []byte(strings.ToLower(b))) == 1
+}
+
+// Change headers and host of request
+// maxForwardedForEntries 限制 X-Forwarded-For 链的最大长度。
+// 客户端可以自己伪造这个头，若不限制，后端会拿到一条无限增长的链，
+// 既有 header 放大风险，也会把链路上每一跳的内网地址一起泄露给业务端。
 const maxForwardedForEntries = 16
 
 func ChangeHostAndHeader(r *http.Request, host string, header string, addr string, addOrigin bool) {
@@ -150,7 +190,7 @@ func ChangeHostAndHeader(r *http.Request, host string, header string, addr strin
 	r.Header.Set("X-Real-IP", clientIp)
 }
 
-//Read file content by file path
+// Read file content by file path
 func ReadAllFromFile(filePath string) ([]byte, error) {
 	return os.ReadFile(filePath)
 }
@@ -165,7 +205,7 @@ func FileExists(name string) bool {
 	return true
 }
 
-//Judge whether the TCP port can open normally
+// Judge whether the TCP port can open normally
 func TestTcpPort(port int) bool {
 	l, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.ParseIP("0.0.0.0"), Port: port})
 	defer func() {
@@ -179,7 +219,7 @@ func TestTcpPort(port int) bool {
 	return true
 }
 
-//Judge whether the UDP port can open normally
+// Judge whether the UDP port can open normally
 func TestUdpPort(port int) bool {
 	l, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("0.0.0.0"), Port: port})
 	defer func() {
@@ -193,9 +233,9 @@ func TestUdpPort(port int) bool {
 	return true
 }
 
-//Write length and individual byte data
-//Length prevents sticking
-//# Characters are used to separate data
+// Write length and individual byte data
+// Length prevents sticking
+// # Characters are used to separate data
 func BinaryWrite(raw *bytes.Buffer, v ...string) {
 	b := GetWriteStr(v...)
 	binary.Write(raw, binary.LittleEndian, int32(len(b)))
@@ -214,7 +254,7 @@ func GetWriteStr(v ...string) []byte {
 	return buffer.Bytes()
 }
 
-//inArray str interface
+// inArray str interface
 func InStrArr(arr []string, val string) bool {
 	for _, v := range arr {
 		if v == val {
@@ -224,7 +264,7 @@ func InStrArr(arr []string, val string) bool {
 	return false
 }
 
-//inArray int interface
+// inArray int interface
 func InIntArr(arr []int, val int) bool {
 	for _, v := range arr {
 		if v == val {
@@ -234,7 +274,7 @@ func InIntArr(arr []int, val int) bool {
 	return false
 }
 
-//format ports str to a int array
+// format ports str to a int array
 func GetPorts(p string) []int {
 	var ps []int
 	arr := strings.Split(p, ",")
@@ -258,7 +298,7 @@ func GetPorts(p string) []int {
 	return ps
 }
 
-//is the string a port
+// is the string a port
 func IsPort(p string) bool {
 	pi, err := strconv.Atoi(p)
 	if err != nil {
@@ -270,7 +310,7 @@ func IsPort(p string) bool {
 	return true
 }
 
-//if the s is just a port,return 127.0.0.1:s
+// if the s is just a port,return 127.0.0.1:s
 func FormatAddress(s string) string {
 	if strings.Contains(s, ":") {
 		return s
@@ -278,7 +318,7 @@ func FormatAddress(s string) string {
 	return "127.0.0.1:" + s
 }
 
-//get address from the complete address
+// get address from the complete address
 func GetIpByAddr(addr string) string {
 	//优先按 host:port 解析，可正确处理 [::1]:8080 这类 IPv6 地址
 	if host, _, err := net.SplitHostPort(addr); err == nil {
@@ -293,7 +333,7 @@ func GetIpByAddr(addr string) string {
 	return addr
 }
 
-//get port from the complete address
+// get port from the complete address
 func GetPortByAddr(addr string) int {
 	if _, port, err := net.SplitHostPort(addr); err == nil {
 		p, err := strconv.Atoi(port)
@@ -358,7 +398,7 @@ func copyBuffer(dst io.Writer, src io.Reader, onWrite func(int)) (written int64,
 	return written, err
 }
 
-//send this ip forget to get a local udp port
+// send this ip forget to get a local udp port
 func GetLocalUdpAddr() (net.Conn, error) {
 	tmpConn, err := net.Dial("udp", "114.114.114.114:53")
 	if err != nil {
@@ -367,7 +407,7 @@ func GetLocalUdpAddr() (net.Conn, error) {
 	return tmpConn, tmpConn.Close()
 }
 
-//parse template
+// parse template
 func ParseStr(str string) (string, error) {
 	// 去掉记事本等编辑器写入的 UTF-8 BOM，否则首个段名（如 [common]）匹配不上，配置会整体失效
 	str = strings.TrimPrefix(str, "\ufeff")
@@ -383,7 +423,7 @@ func ParseStr(str string) (string, error) {
 	return w.String(), nil
 }
 
-//get env
+// get env
 func GetEnvMap() map[string]string {
 	m := make(map[string]string)
 	environ := os.Environ()
@@ -396,7 +436,7 @@ func GetEnvMap() map[string]string {
 	return m
 }
 
-//throw the empty element of the string array
+// throw the empty element of the string array
 func TrimArr(arr []string) []string {
 	newArr := make([]string, 0)
 	for _, v := range arr {
@@ -407,7 +447,6 @@ func TrimArr(arr []string) []string {
 	return newArr
 }
 
-//
 func IsArrContains(arr []string, val string) bool {
 	if arr == nil {
 		return false
@@ -420,7 +459,7 @@ func IsArrContains(arr []string, val string) bool {
 	return false
 }
 
-//remove value from string array
+// remove value from string array
 func RemoveArrVal(arr []string, val string) []string {
 	for k, v := range arr {
 		if v == val {
@@ -431,7 +470,7 @@ func RemoveArrVal(arr []string, val string) []string {
 	return arr
 }
 
-//convert bytes to num
+// convert bytes to num
 func BytesToNum(b []byte) int {
 	var str string
 	for i := 0; i < len(b); i++ {
@@ -441,7 +480,7 @@ func BytesToNum(b []byte) int {
 	return int(x)
 }
 
-//get the length of the sync map
+// get the length of the sync map
 func GeSynctMapLen(m *sync.Map) int {
 	var c int
 	m.Range(func(key, value interface{}) bool {
@@ -461,17 +500,17 @@ var (
 	externalIpLock sync.RWMutex
 )
 
-//SetExternalIp 由服务端读取配置后注入，GetExternalIp 不再自行探测
+// SetExternalIp 由服务端读取配置后注入，GetExternalIp 不再自行探测
 func SetExternalIp(ip string) {
 	externalIpLock.Lock()
 	externalIp = strings.TrimSpace(ip)
 	externalIpLock.Unlock()
 }
 
-//GetExternalIp 返回配置里显式声明的公网地址。
-//原实现每次都会去请求 http://myexternalip.com/raw：一方面把本机出口 IP 和
-//“有人在这台机器上跑 nps”这两件事泄露给第三方站点，另一方面首次调用在锁内
-//同步等 5 秒，会把请求全部堵住。现在只认配置（nps.conf 的 external_ip）。
+// GetExternalIp 返回配置里显式声明的公网地址。
+// 原实现每次都会去请求 http://myexternalip.com/raw：一方面把本机出口 IP 和
+// “有人在这台机器上跑 nps”这两件事泄露给第三方站点，另一方面首次调用在锁内
+// 同步等 5 秒，会把请求全部堵住。现在只认配置（nps.conf 的 external_ip）。
 func GetExternalIp() string {
 	externalIpLock.RLock()
 	defer externalIpLock.RUnlock()

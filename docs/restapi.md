@@ -96,6 +96,8 @@ curl -u admin:123 http://127.0.0.1:8080/api/v1/tunnels
 | POST | `/api/v1/hosts` | 新增域名隧道 |
 | GET | `/api/v1/hosts/{id}` | 域名隧道详情 |
 | DELETE | `/api/v1/hosts/{id}` | 删除域名隧道 |
+| GET | `/api/v1/vpn/protocols` | VPN 协议能力表（承载方式、端口、限制） |
+| POST | `/api/v1/vpn/plan` | 生成 VPN 服务端部署计划，只计算不落盘 |
 
 列表接口统一返回：
 
@@ -112,9 +114,9 @@ curl -u admin:123 http://127.0.0.1:8080/api/v1/tunnels
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `client_id` | int | 必填，隧道归属的客户端 |
-| `mode` | string | `tcp` `udp` `socks5` `httpProxy` `ftp` `secret` `p2p` `file`，默认 `tcp` |
+| `mode` | string | `tcp` `udp` `socks5` `shadowsocks` `httpProxy` `ftp` `secret` `p2p` `file`，默认 `tcp` |
 | `port` | int | 服务端公网端口，`secret`/`p2p` 忽略 |
-| `target` | string | 内网目标 `host:port`，`socks5`/`file` 可空 |
+| `target` | string | 内网目标 `host:port`，`socks5`/`shadowsocks`/`file` 可空 |
 | `remark` | string | 备注 |
 | `status` | bool | 创建后是否立即启动，默认 `true` |
 | `local_proxy` | bool | 目标是否由客户端本地解析（目标在客户端那侧） |
@@ -122,8 +124,8 @@ curl -u admin:123 http://127.0.0.1:8080/api/v1/tunnels
 | `ip_acl` | string | 允许访问的来源，逗号分隔；支持单 IP、CIDR、`192.168.1.*`；空则用全局 `allow_ip` |
 | `ip_deny` | string | 拒绝的来源，优先级高于 `ip_acl` |
 | `conn_rate` | int | 每个来源每秒新建连接上限，0 用全局值 |
-| `auth_user` | string | TCP 隧道 Basic 认证用户名 |
-| `auth_pass` | string | TCP 隧道 Basic 认证密码 |
+| `auth_user` | string | TCP 隧道 Basic 认证用户名；`shadowsocks` 隧道填加密方式（`aes-256-gcm` / `aes-128-gcm`） |
+| `auth_pass` | string | TCP 隧道 Basic 认证密码；`shadowsocks` 隧道填密码 |
 | `tls_enable` | bool | TCP 隧道用 TLS 承载，访问者必须用 TLS 连接 |
 | `tls_cert_file` | string | 隧道专用证书，需与 `tls_key_file` 成对出现；空则用 `bridge_cert_file` 或内建自签证书 |
 | `tls_key_file` | string | 隧道专用私钥 |
@@ -197,6 +199,39 @@ curl -X DELETE "$API/clients/2" -H "Authorization: Bearer $KEY"
 #连同它名下的隧道与域名一起删
 curl -X DELETE "$API/clients/2?cascade=true" -H "Authorization: Bearer $KEY"
 ```
+
+## VPN 部署计划
+
+`nps` 不实现 VPN 协议栈，这两个接口只负责「判定承载方式 + 生成服务端配置」。GRE（PPTP 数据面）和原生 ESP（IPsec 数据面）不是 TCP/UDP，隧道无法承载，这类协议会返回 `transport: edge-only` 且没有 `tunnels`；能走隧道的协议返回 `transport: nps-tunnel` 和要建的映射清单。
+
+```bash
+# 能力表
+curl -s "$API/vpn/protocols" -H "Authorization: Bearer $KEY"
+
+# 生成 IKEv2 计划（500 与 4500 两条 udp 隧道 + swanctl.conf）
+curl -s -X POST "$API/vpn/plan" -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"protocol":"ikev2","public_host":"vpn.example.com","target":"192.168.1.10",
+       "pool":"192.168.100.0/24","dns":"1.1.1.1,8.8.8.8",
+       "users":[{"name":"alice","password":"s3cret"}]}'
+```
+
+请求字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `protocol` | `pptp` `l2tp` `ipsec` `ikev2` `sstp` |
+| `public_host` | 客户端要连的公网域名/IP，证书默认也用它 |
+| `target` | 内网 VPN 服务端地址 `host[:port]`，走隧道时必填 |
+| `pool` | 分给客户端的地址池 CIDR，默认 `192.168.100.0/24` |
+| `dns` | 下发给客户端的 DNS，最多两个 |
+| `psk` | `ipsec` 必填；`l2tp` 的 IPsec 阶段也用这个 |
+| `cert_cn` | 证书 CN，默认取 `public_host` |
+| `users` | `pptp` `l2tp` `sstp` `ikev2` 需要，密码不回显 |
+
+响应里的 `tunnels` 是待建映射，`files` 是配置文本（`path` + `content`），`steps` 是命令与顺序，`warnings` 是限制与坑。接口不写文件、不启动进程，`api_read_only=true` 时也能正常调用。
+
+生成的配置按长期在线调过：`swanctl.conf` 带 `mobike`（IKEv2 换网不重连）、`dpd_delay`/`dpd_timeout`、`rekey_time`/`over_time`/`rand_time`（重协商摊开）；`accel-ppp.conf` 用 `verbose=0`、`thread-count=4`、`single-session=replace`，`steps` 里带 `logrotate`。走 `udp` 隧道时 `warnings` 会提示 nps 侧会话空闲 120 秒回收，客户端 NAT-T keepalive 不要关。
 
 ## 安全建议
 

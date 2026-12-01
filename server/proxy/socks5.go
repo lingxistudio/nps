@@ -153,6 +153,73 @@ func (s *Sock5ModeServer) handleConnect(c net.Conn) {
 	s.doConnect(c, connectMethod)
 }
 
+// socks4 的 CD 字段取值
+const (
+	socks4Granted  uint8 = 0x5a
+	socks4Rejected uint8 = 0x5b
+)
+
+// handleSocks4 处理 SOCKS4 / SOCKS4a 的 CONNECT 请求。
+// 两种协议共用同一个监听端口，老客户端与只认 socks4 的工具可以直接用。
+func (s *Sock5ModeServer) handleSocks4(c net.Conn, cmd byte) {
+	portBytes := make([]byte, 2)
+	if _, err := io.ReadFull(c, portBytes); err != nil {
+		c.Close()
+		return
+	}
+	ip := make(net.IP, net.IPv4len)
+	if _, err := io.ReadFull(c, ip); err != nil {
+		c.Close()
+		return
+	}
+	//USERID 以 0x00 结尾，内容不参与认证
+	if _, err := readSocks4String(c); err != nil {
+		c.Close()
+		return
+	}
+	host := ip.String()
+	//SOCKS4a：IP 为 0.0.0.x（x 非 0）时，域名跟在 USERID 之后
+	if ip[0] == 0 && ip[1] == 0 && ip[2] == 0 && ip[3] != 0 {
+		domain, err := readSocks4String(c)
+		if err != nil {
+			c.Close()
+			return
+		}
+		host = domain
+	}
+	//两种协议的 CONNECT 都是 1，其余命令（BIND 等）不支持
+	if cmd != connectMethod {
+		writeSocks4Reply(c, socks4Rejected)
+		c.Close()
+		logs.Warn("socks4 unsupported command %d from %s", cmd, c.RemoteAddr())
+		return
+	}
+	addr := net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(portBytes))))
+	s.DealClient(conn.NewConn(c), s.task.Client, addr, nil, common.CONN_TCP, func() {
+		writeSocks4Reply(c, socks4Granted)
+	}, s.task.Flow, s.task.Target.LocalProxy)
+}
+
+// readSocks4String 读到 0x00 为止，长度上限按协议留足 255
+func readSocks4String(c net.Conn) (string, error) {
+	buf := make([]byte, 0, 32)
+	one := make([]byte, 1)
+	for len(buf) < 255 {
+		if _, err := io.ReadFull(c, one); err != nil {
+			return "", err
+		}
+		if one[0] == 0 {
+			return string(buf), nil
+		}
+		buf = append(buf, one[0])
+	}
+	return "", errors.New("socks4 field too long")
+}
+
+func writeSocks4Reply(c net.Conn, cd uint8) {
+	c.Write([]byte{0, cd, 0, 0, 0, 0, 0, 0})
+}
+
 // passive mode
 func (s *Sock5ModeServer) handleBind(c net.Conn) {
 }
@@ -310,7 +377,12 @@ func (s *Sock5ModeServer) handleConn(c net.Conn) {
 	}
 
 	if version := buf[0]; version != 5 {
-		logs.Warn("only support socks5, request from: ", c.RemoteAddr())
+		//老客户端与扫描器常用 SOCKS4/4a，同一个端口直接兼容，不必再开一个隧道
+		if version == 4 {
+			s.handleSocks4(c, buf[1])
+			return
+		}
+		logs.Warn("only support socks4, socks4a and socks5, request from: ", c.RemoteAddr())
 		c.Close()
 		return
 	}

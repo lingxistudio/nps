@@ -72,6 +72,36 @@ web_base_url=/nps
 
 如需关闭http代理可在配置文件中将http_proxy_port设置为空，如需关闭https代理可在配置文件中将https_proxy_port设置为空。
 
+关闭后 nps 不再监听 80/443，这两个端口可以留给同机的 nginx/apache。端口被别的程序占用时
+nps 只跳过这一项监听并在日志里说明（`http proxy cannot listen on port 80: ...`），进程继续运行，
+web 管理与隧道不受影响。
+
+## 与 nginx 共存
+
+nps 的域名代理直接监听 `http_proxy_port` / `https_proxy_port`（默认 80/443），与 nginx 抢同一个端口，
+谁后启动谁报 `address already in use`。两种共存方式：
+
+1. **nginx 占 80/443**：把 `http_proxy_port`、`https_proxy_port` 留空，nginx 反代到 `web_port`：
+
+   ```nginx
+   server {
+       listen 80;
+       server_name nps.example.com;
+       location / {
+           proxy_pass http://127.0.0.1:8080;
+           proxy_set_header Host $host;
+           proxy_set_header X-Real-IP $remote_addr;
+           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+       }
+   }
+   ```
+
+   内网服务的域名映射改用 tcp 隧道，nginx 再用 `server_name` 反代到该隧道端口。后台挂子路径时配
+   `web_base_url=/nps`，nginx 的 `location` 也写成 `/nps/`。
+
+2. **nps 占 80/443**：nginx 换端口，nps 设 `allow_local_proxy=true`，在域名编辑里选「转发到服务端本地」，
+   把指定域名交回本地 nginx。
+
 ## 流量数据持久化
 服务端支持将流量数据持久化，默认情况下是关闭的，如果有需求可以设置`nps.conf`中的`flow_store_interval`参数，单位为分钟
 

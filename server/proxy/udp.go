@@ -21,10 +21,13 @@ const (
 	udpSessionIdleTimeout = 120 * time.Second
 	// udpSweepInterval is how often the sweeper scans the session table.
 	udpSweepInterval = 30 * time.Second
-	// udpReadDeadline is the per-read deadline of the upstream stream.
-	udpReadDeadline = 60 * time.Second
 	// udpBuildTimeout caps how long a packet waits for a session to be built.
 	udpBuildTimeout = 5 * time.Second
+	// udpMaxInflight caps the datagrams being processed at the same time (one
+	// goroutine each). Past this point packets are dropped, which is what UDP
+	// does anyway; without the cap a busy or hostile flow can grow goroutines
+	// without bound.
+	udpMaxInflight = 1024
 )
 
 // udpSession is one source-addr -> npc stream.
@@ -35,7 +38,6 @@ const (
 // and makes sure only the winner consumes a connection slot.
 type udpSession struct {
 	target     io.ReadWriteCloser // read/write layer (may add crypt/compress)
-	rawConn    net.Conn           // underlying conn, used for SetReadDeadline
 	lastActive int64              // unix nano, accessed atomically
 	ready      chan struct{}      // closed once the session is usable or failed
 	err        error              // set before ready is closed
@@ -77,6 +79,9 @@ func (s *UdpModeServer) Start() error {
 		logs.Info(guardDescription(s.guard, s.task.Port))
 	}
 	go s.sweeper()
+	// 每包一个 goroutine，用信号量限制同时在处理的包数：超过上限时丢包
+	// （UDP 本来就允许丢），避免流量突增时 goroutine 与缓冲区无限堆积。
+	inflight := make(chan struct{}, udpMaxInflight)
 	for {
 		buf := common.BufPoolUdp.Get().([]byte)
 		n, addr, err := listener.ReadFromUDP(buf)
@@ -94,8 +99,18 @@ func (s *UdpModeServer) Start() error {
 			common.PutBufPoolUdp(buf)
 			continue
 		}
+		select {
+		case inflight <- struct{}{}:
+		default:
+			logs.Trace("udp task id %d busy (%d inflight), drop packet from %s", s.task.Id, udpMaxInflight, addr)
+			common.PutBufPoolUdp(buf)
+			continue
+		}
 		// process owns buf from now on and returns it to the pool on every path
-		go s.process(addr, buf, n)
+		go func(addr *net.UDPAddr, buf []byte, n int) {
+			defer func() { <-inflight }()
+			s.process(addr, buf, n)
+		}(addr, buf, n)
 	}
 }
 
@@ -179,7 +194,6 @@ func (s *UdpModeServer) runSession(addr *net.UDPAddr, key string, sess *udpSessi
 
 	target := conn.GetConn(clientConn, s.task.Client.Cnf.Crypt, s.task.Client.Cnf.Compress, nil, true)
 	sess.target = target
-	sess.rawConn = clientConn
 	sess.touch()
 	close(sess.ready) // wake up every waiter
 
@@ -199,14 +213,14 @@ func (s *UdpModeServer) runSession(addr *net.UDPAddr, key string, sess *udpSessi
 	rbuf := common.BufPoolUdp.Get().([]byte)
 	defer common.PutBufPoolUdp(rbuf)
 	for {
-		// deadline goes on the underlying conn, target is only a wrapper
-		if err := clientConn.SetReadDeadline(time.Now().Add(udpReadDeadline)); err != nil {
-			logs.Warn("set udp read deadline, task id %d, error %s", s.task.Id, err.Error())
-			return
-		}
+		// 这里故意不设读超时：会话回收由 sweeper 按 idle 负责，它关闭 target 时
+		// 这次 Read 会立即返回。设了超时反而要区分「安静」与「已关闭」两种错误，
+		// 而底层 mux 的超时错误与 EOF 长得一样，区分不出来（修复前就是在这里
+		// 把安静的会话当成失效销毁，VPN 的 NAT-T 通道每静默一分钟就断一次）。
 		rn, err := target.Read(rbuf)
 		if err != nil {
-			// sweeper close, idle deadline or peer reset all land here
+			logs.Trace("udp session closed, task id %d, remote %s, err %v", s.task.Id, key, err)
+			// sweeper close or peer reset all land here
 			if !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.EOF) {
 				logs.Warn("read udp packet from client id %d, task id %d, error %s", s.task.Client.Id, s.task.Id, err.Error())
 			}
@@ -224,6 +238,7 @@ func (s *UdpModeServer) runSession(addr *net.UDPAddr, key string, sess *udpSessi
 // removeSession deletes the entry (only if it is still this session) and
 // closes the upstream stream, which unblocks its read loop.
 func (s *UdpModeServer) removeSession(key string, sess *udpSession) {
+	logs.Trace("udp removeSession, task id %d, remote %s", s.task.Id, key)
 	if v, ok := s.addrMap.Load(key); ok && v.(*udpSession) == sess {
 		s.addrMap.Delete(key)
 	}

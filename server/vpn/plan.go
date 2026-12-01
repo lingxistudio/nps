@@ -1,0 +1,398 @@
+package vpn
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+)
+
+const (
+	defaultPool = "192.168.100.0/24"
+	defaultDNS  = "1.1.1.1,8.8.8.8"
+	// certDir 是生成配置里默认的证书路径，和 accel-pppd 的惯例一致
+	certDir = "/etc/accel-ppp"
+)
+
+// User 是一个 VPN 账号
+type User struct {
+	Name     string `json:"name"`
+	Password string `json:"password"`
+}
+
+// Request 是一次部署计划请求。Pool 是分给客户端的地址池，PublicHost 是客户端要连的公网地址。
+type Request struct {
+	Protocol   string `json:"protocol"`
+	PublicHost string `json:"public_host"`
+	Target     string `json:"target"`
+	Pool       string `json:"pool"`
+	DNS        string `json:"dns"`
+	PSK        string `json:"psk"`
+	CertCN     string `json:"cert_cn"`
+	Users      []User `json:"users"`
+}
+
+// TunnelSpec 是一条需要在 nps 上新建的隧道映射
+type TunnelSpec struct {
+	Mode   string `json:"mode"`
+	Port   int    `json:"port"`
+	Target string `json:"target"`
+	Remark string `json:"remark"`
+}
+
+// ConfigFile 是一个可以直接落盘的配置文件，Path 只是建议位置
+type ConfigFile struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+// ClientHint 是给客户端填写用的连接参数
+type ClientHint struct {
+	Server   string   `json:"server"`
+	Kind     string   `json:"kind"`
+	Accounts []string `json:"accounts,omitempty"`
+	Note     string   `json:"note"`
+}
+
+// Plan 是判定结果：承载方式 + 隧道清单 + 配置文件 + 操作步骤
+type Plan struct {
+	Protocol  string       `json:"protocol"`
+	Title     string       `json:"title"`
+	Backend   string       `json:"backend"`
+	Transport string       `json:"transport"`
+	Tunnels   []TunnelSpec `json:"tunnels,omitempty"`
+	Files     []ConfigFile `json:"files"`
+	Steps     []string     `json:"steps"`
+	Warnings  []string     `json:"warnings"`
+	Client    ClientHint   `json:"client"`
+}
+
+// BuildPlan 先判定承载方式，再生成配置。判定为 edge-only 的协议不返回隧道清单，
+// 免得用户照着映射出一个收不到 GRE/ESP 的端口。
+func BuildPlan(req Request) (*Plan, error) {
+	p, ok := Lookup(req.Protocol)
+	if !ok {
+		return nil, fmt.Errorf("unsupported vpn protocol %q, supported: %s", req.Protocol, strings.Join(names(), ", "))
+	}
+	pool, err := parsePool(req.Pool)
+	if err != nil {
+		return nil, err
+	}
+	publicHost := strings.TrimSpace(req.PublicHost)
+	plan := &Plan{
+		Protocol:  p.Name,
+		Title:     p.Title,
+		Backend:   p.Backend,
+		Transport: p.Transport,
+	}
+	if publicHost == "" {
+		publicHost = "vpn.example.com"
+		plan.Warnings = append(plan.Warnings,
+			"没有给 public_host，示例配置里的地址用了占位值 vpn.example.com，落盘前请替换成真实公网地址")
+	}
+	dns := splitDNS(req.DNS)
+
+	switch p.Name {
+	case "pptp":
+		if err := requireUsers(req.Users); err != nil {
+			return nil, err
+		}
+		plan.Files = append(plan.Files, ConfigFile{
+			Path:    "/etc/accel-ppp.conf",
+			Content: accelConf(p, pool, dns, req.Users, certPair{}),
+		})
+		plan.Steps = append(plan.Steps,
+			"在边界机安装 accel-ppp（Debian/Ubuntu: apt install accel-ppp，或自行编译 1.12+）",
+			"落盘 /etc/accel-ppp.conf（见 files）",
+			"上游安全组/防火墙放行 TCP 1723 与 IP 协议 47（GRE）——GRE 没有端口，只放行 1723 会握手成功但数据不通",
+			"开启转发：sysctl -w net.ipv4.ip_forward=1，并加 SNAT：iptables -t nat -A POSTROUTING -s "+pool.CIDR+" -j MASQUERADE",
+			"systemctl start accel-ppp（或 accel-pppd -c /etc/accel-ppp.conf）",
+		)
+		plan.Warnings = append(plan.Warnings,
+			"数据面 GRE 是 IP 协议 47，防火墙必须按协议放行而不是按端口放行；只开 1723 会「拨号成功但打不开网页」",
+			"PPTP 的 MPPE 是 RC4-128 弱加密，且 MS-CHAPv2 已被证明可离线破解，只建议给必须兼容的老设备用",
+			"当前拓扑是 edge-only：PPTP 的服务端必须和公网地址在同一台机器上，nps 隧道帮不上忙",
+		)
+		plan.Client = ClientHint{
+			Server:   publicHost,
+			Kind:     "PPTP",
+			Accounts: accountLines(req.Users),
+			Note:     "Windows 新建「VPN 连接」选 PPTP，地址填 " + publicHost + "；NAT 后面连不上是 GRE 被丢，换 SSTP",
+		}
+	case "l2tp":
+		if err := requireUsers(req.Users); err != nil {
+			return nil, err
+		}
+		target, err := tunnelTarget(req.Target, 1701, plan)
+		if err != nil {
+			return nil, err
+		}
+		plan.Tunnels = tunnelSpecs(p, target)
+		plan.Files = append(plan.Files, ConfigFile{
+			Path:    "/etc/accel-ppp.conf",
+			Content: accelConf(p, pool, dns, req.Users, certPair{}),
+		})
+		if strings.TrimSpace(req.PSK) == "" {
+			plan.Warnings = append(plan.Warnings, "没有给 psk：IPsec 阶段需要预共享密钥，strongSwan 侧请参考 ipsec 协议生成的配置补上")
+		}
+		plan.Steps = append(plan.Steps,
+			"内网机器安装 accel-ppp，落盘 /etc/accel-ppp.conf（见 files）",
+			"在 nps 上建 files 对应的隧道（target 指向内网 accel-pppd）",
+			"IPsec 侧用 strongSwan 起 IKEv1 PSK + forceencaps=yes，让 ESP 封进 UDP 4500",
+			"服务端放行 UDP 1701、500、4500；udp 隧道已把这些端口映射到公网",
+			"开启转发与 SNAT：iptables -t nat -A POSTROUTING -s "+pool.CIDR+" -j MASQUERADE",
+		)
+		plan.Client = ClientHint{
+			Server:   publicHost,
+			Kind:     "L2TP/IPSec PSK",
+			Accounts: accountLines(req.Users),
+			Note:     "各平台都把 L2TP 的 IPsec 预共享密钥填成 psk，认证方式选 MS-CHAPv2",
+		}
+	case "sstp":
+		if err := requireUsers(req.Users); err != nil {
+			return nil, err
+		}
+		target, err := tunnelTarget(req.Target, 443, plan)
+		if err != nil {
+			return nil, err
+		}
+		plan.Tunnels = tunnelSpecs(p, target)
+		cn := strings.TrimSpace(req.CertCN)
+		if cn == "" {
+			cn = publicHost
+		}
+		cert := certPair{CertFile: certDir + "/sstp.pem", KeyFile: certDir + "/sstp.key"}
+		plan.Files = append(plan.Files, ConfigFile{
+			Path:    "/etc/accel-ppp.conf",
+			Content: accelConf(p, pool, dns, req.Users, cert),
+		})
+		plan.Steps = append(plan.Steps,
+			"生成自签证书（生产环境换成正式证书，SAN 必须包含客户端连接的域名）："+
+				"openssl req -x509 -nodes -days 3650 -newkey rsa:2048 -keyout "+cert.KeyFile+
+				" -out "+cert.CertFile+" -subj /CN="+cn+" -addext subjectAltName=DNS:"+cn,
+			"内网机器安装 accel-ppp，落盘 /etc/accel-ppp.conf（见 files）",
+			"在 nps 上建 files 对应的 tcp 443 隧道；服务端 443 被 web 占用时改隧道端口，同时把证书 SAN 与客户端地址改成新端口对应的域名",
+			"开启转发与 SNAT：iptables -t nat -A POSTROUTING -s "+pool.CIDR+" -j MASQUERADE",
+			"客户端填 https://"+cn+"，证书是自签时需要在客户端信任该证书",
+		)
+		plan.Warnings = append(plan.Warnings,
+			"证书 CN/SAN 与客户端地址不一致时，Windows 会直接报「服务器证书无效」并断开，SSTP 不会降级",
+		)
+		plan.Client = ClientHint{
+			Server:   "https://" + cn,
+			Kind:     "SSTP",
+			Accounts: accountLines(req.Users),
+			Note:     "Windows 自带 SSTP 客户端；Linux 用 sstp-client，macOS 需要额外客户端",
+		}
+	case "ikev2":
+		if err := requireUsers(req.Users); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(req.PSK) != "" {
+			plan.Warnings = append(plan.Warnings, "IKEv2 计划里给了 psk：EAP 认证用不到 psk，同一份 secrets 里两种认证只能选一种")
+		}
+		target, err := tunnelTarget(req.Target, 500, plan)
+		if err != nil {
+			return nil, err
+		}
+		plan.Tunnels = tunnelSpecs(p, target)
+		cn := strings.TrimSpace(req.CertCN)
+		if cn == "" {
+			cn = publicHost
+		}
+		plan.Files = append(plan.Files, ConfigFile{
+			Path:    "/etc/swanctl/swanctl.conf",
+			Content: swanctlConf(p, pool, dns, req.Users, "", cn),
+		})
+		plan.Steps = append(plan.Steps,
+			"生成服务端证书：ipsec pki --gen --outform pem > server.key，再用 ipsec pki --self/--pub + --issue 签发并写到 /etc/swanctl/x509、/etc/swanctl/private",
+			"落盘 /etc/swanctl/swanctl.conf（见 files），注意 certs/id 与证书 CN 一致",
+			"swanctl --load-all（或 systemctl restart strongswan）",
+			"在 nps 上建两条 udp 隧道，分别指向内网 strongSwan 的 500 与 4500",
+			"开启转发与 SNAT：iptables -t nat -A POSTROUTING -s "+pool.CIDR+" -j MASQUERADE",
+			"客户端新建 IKEv2 连接，地址填 "+cn+"，认证方式 EAP/MS-CHAPv2",
+		)
+		plan.Warnings = append(plan.Warnings,
+			"只映射 500 不映射 4500 时，前半段协商成功、数据面不通：NAT 后面的客户端一定会走 NAT-T",
+		)
+		plan.Client = ClientHint{
+			Server:   cn,
+			Kind:     "IKEv2",
+			Accounts: accountLines(req.Users),
+			Note:     "iOS/macOS 内置 IKEv2（EAP 用户名密码），Windows 需要 strongSwan/其他客户端",
+		}
+	case "ipsec":
+		if strings.TrimSpace(req.PSK) == "" {
+			return nil, errors.New("ipsec requires psk: IKEv1 预共享密钥不能为空")
+		}
+		cn := strings.TrimSpace(req.CertCN)
+		if cn == "" {
+			cn = publicHost
+		}
+		plan.Files = append(plan.Files, ConfigFile{
+			Path:    "/etc/swanctl/swanctl.conf",
+			Content: swanctlConf(p, pool, dns, nil, req.PSK, cn),
+		})
+		plan.Steps = append(plan.Steps,
+			"落盘 /etc/swanctl/swanctl.conf（见 files）",
+			"swanctl --load-all（或 systemctl restart strongswan）",
+			"边界机放行 UDP 500 与 IP 协议 50（ESP）；两端都开 forceencaps=yes 后方可改用 udp 4500 透传",
+			"开启转发与 SNAT：iptables -t nat -A POSTROUTING -s "+pool.CIDR+" -j MASQUERADE",
+		)
+		plan.Warnings = append(plan.Warnings,
+			"配置里已经是 forceencaps=yes（NAT-T），客户端必须也支持才走 UDP 4500；老设备可能只发原生 ESP",
+			"当前拓扑是 edge-only：IPsec 服务端必须和公网地址在同一台机器上",
+		)
+		plan.Client = ClientHint{
+			Server: cn,
+			Kind:   "IPsec/IKEv1 PSK",
+			Note:   "客户端预共享密钥填同样的 psk；纯公网站点互联建议改用 IKEv2",
+		}
+	default:
+		return nil, fmt.Errorf("unsupported vpn protocol %q", p.Name)
+	}
+
+	if p.Backend == "accel-pppd" {
+		plan.Warnings = append(plan.Warnings,
+			"账号段按 accel-ppp 的 [chap-secrets] 写法生成（登录名=*密码），不同发行版打包的版本略有差异，落盘前对照官方 sample 核一遍")
+		plan.Steps = append(plan.Steps,
+			"给 /var/log/accel-ppp 配 logrotate（长期运行不轮转会写满磁盘）："+
+				"printf '/var/log/accel-ppp/*.log {\\n daily\\n rotate 7\\n compress\\n missingok\\n}\\n' > /etc/logrotate.d/accel-ppp")
+	}
+	if p.TunnelMode == "udp" {
+		plan.Warnings = append(plan.Warnings,
+			"隧道侧按来源地址维护 UDP 会话、空闲 120 秒回收：SA 建成后若长时间没有业务报文，"+
+				"又关掉了客户端自带的 NAT-T keepalive，下次发包会从新端口进来导致 SA 失配。"+
+				"保持客户端默认 keepalive（Windows / strongSwan 默认 20~30 秒一次）即可")
+	}
+	if plan.Transport == TransportEdge {
+		plan.Warnings = append(plan.Warnings,
+			"没有生成 nps 隧道：该协议的数据面无法被 TCP/UDP 隧道承载")
+	}
+	return plan, nil
+}
+
+// tunnelSpecs 把协议声明的端口转成隧道清单。第二条及以后的端口复用 target 的地址、
+// 换成对应端口，IKEv2 的 500/4500 就是这样成对出现的。
+func tunnelSpecs(p Protocol, target string) []TunnelSpec {
+	host, _, err := net.SplitHostPort(target)
+	if err != nil {
+		host = target
+	}
+	var out []TunnelSpec
+	for _, port := range p.Ports {
+		if port.Proto != p.TunnelMode {
+			continue
+		}
+		out = append(out, TunnelSpec{
+			Mode:   p.TunnelMode,
+			Port:   port.Port,
+			Target: net.JoinHostPort(host, strconv.Itoa(port.Port)),
+			Remark: p.Title + " " + port.Purpose,
+		})
+	}
+	return out
+}
+
+// tunnelTarget 校验内网 VPN 服务端地址，没写端口时补上协议默认端口
+func tunnelTarget(raw string, defPort int, plan *Plan) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		plan.Warnings = append(plan.Warnings,
+			"没有给 target，隧道清单里用了占位地址 10.0.0.1:"+strconv.Itoa(defPort)+"，请替换成内网 VPN 服务端地址")
+		return net.JoinHostPort("10.0.0.1", strconv.Itoa(defPort)), nil
+	}
+	if host, port, err := net.SplitHostPort(raw); err == nil {
+		if host == "" || port == "" {
+			return "", fmt.Errorf("invalid target %q, want host:port", raw)
+		}
+		return raw, nil
+	}
+	return net.JoinHostPort(raw, strconv.Itoa(defPort)), nil
+}
+
+// poolSpec 是从 CIDR 推出的 PPP 地址池参数：
+// 网关取网段第一个地址，池取网关之后到广播地址之前。
+type poolSpec struct {
+	CIDR string
+	GW   string
+	From string
+	To   string
+}
+
+func parsePool(cidr string) (poolSpec, error) {
+	cidr = strings.TrimSpace(cidr)
+	if cidr == "" {
+		cidr = defaultPool
+	}
+	_, network, err := net.ParseCIDR(cidr)
+	if err != nil {
+		return poolSpec{}, fmt.Errorf("invalid pool %q: %w", cidr, err)
+	}
+	base := network.IP.To4()
+	if base == nil {
+		return poolSpec{}, fmt.Errorf("invalid pool %q: only IPv4 pools are supported", cidr)
+	}
+	ones, bits := network.Mask.Size()
+	if bits-ones < 3 {
+		return poolSpec{}, fmt.Errorf("invalid pool %q: need at least 4 addresses for gateway and clients", cidr)
+	}
+	next := func(ip net.IP, delta uint32) net.IP {
+		v := binary.BigEndian.Uint32(ip.To4())
+		out := make(net.IP, 4)
+		binary.BigEndian.PutUint32(out, v+delta)
+		return out
+	}
+	size := uint32(1) << uint(bits-ones)
+	return poolSpec{
+		CIDR: network.String(),
+		GW:   next(base, 1).String(),
+		From: next(base, 2).String(),
+		To:   next(base, size-2).String(),
+	}, nil
+}
+
+// splitDNS 把 "1.1.1.1, 8.8.8.8" 拆成列表，最多取两个
+func splitDNS(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		raw = defaultDNS
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		out = append(out, part)
+		if len(out) == 2 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return strings.Split(defaultDNS, ",")
+	}
+	return out
+}
+
+func requireUsers(users []User) error {
+	for _, u := range users {
+		if strings.TrimSpace(u.Name) == "" || u.Password == "" {
+			return errors.New("vpn user needs both name and password")
+		}
+	}
+	if len(users) == 0 {
+		return errors.New("at least one vpn user is required")
+	}
+	return nil
+}
+
+// accountLines 只把账号名回给调用方，密码不回显
+func accountLines(users []User) []string {
+	out := make([]string, 0, len(users))
+	for _, u := range users {
+		out = append(out, u.Name)
+	}
+	return out
+}

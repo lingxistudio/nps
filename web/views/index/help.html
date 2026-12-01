@@ -112,6 +112,28 @@
     </div>
     <div class="col-md-6">
         <div class="tile">
+            <h3 class="tile-title">Shadowsocks 代理模式</h3>
+            <p>
+                <b>适用范围：</b> 在外网环境下用标准 SS 客户端访问内网设备或者资源
+            </p>
+            <p>
+                <b>假设场景：</b> 想将公网服务器{{.ip}}的8388端口作为 Shadowsocks 代理，访问内网任意设备或者资源
+            </p>
+            <p><b>使用步骤：</b></p>
+            <ul>
+                <li>在客户端管理中创建一个客户端，记录下验证密钥</li>
+                <li>内网客户端运行<code>
+                    <pre>./npc -server={{.ip}}:{{.p}} -vkey=客户端的密钥</pre>
+                </code>
+                </li>
+                <li>在该客户端隧道管理中添加一条 Shadowsocks 代理，填写监听的端口（8388），认证用户名填加密方式（<code>aes-256-gcm</code> 或 <code>aes-128-gcm</code>），认证密码填 SS 密码，保存。</li>
+                <li>在外网环境的本机 SS 客户端里填公网服务器 ip（{{.ip}}）与端口 8388，加密方式与密码同上，即可访问内网</li>
+            </ul>
+            <p>注：只支持 TCP，不支持 SS 的 UDP 转发；SOCKS5 端口同时兼容 SOCKS4 / SOCKS4a。</p>
+        </div>
+    </div>
+    <div class="col-md-6">
+        <div class="tile">
             <h3 class="tile-title">http代理模式</h3>
             <p>
                 <b>适用范围：</b> 在外网环境下访问内网站点

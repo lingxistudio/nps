@@ -3,6 +3,7 @@ package common
 import (
 	"encoding/base64"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -130,5 +131,36 @@ func TestCheckAuth(t *testing.T) {
 	}
 	if CheckAuth(r, "user", "wrong") {
 		t.Error("CheckAuth 不应当接受错误的密码")
+	}
+}
+
+func TestIsWeakSecret(t *testing.T) {
+	weak := []string{"", "  ", "123", "12345678", "1234567812345678", "0123456789abcdef", "test", "NPS", "aaaaaaaa", "change_me"}
+	for _, s := range weak {
+		if !IsWeakSecret(s) {
+			t.Errorf("IsWeakSecret(%q) = false, want true", s)
+		}
+	}
+	strong := []string{"Qm7f2LpX9vR4tZs1", "a8f3c1d9e7b5", "Zx9!kLp2Qw"}
+	for _, s := range strong {
+		if IsWeakSecret(s) {
+			t.Errorf("IsWeakSecret(%q) = true, want false", s)
+		}
+	}
+}
+
+func TestIsMd5Equal(t *testing.T) {
+	sum := "e10adc3949ba59abbe56e057f20f883e"
+	if !IsMd5Equal(sum, strings.ToUpper(sum)) {
+		t.Error("IsMd5Equal 应当忽略大小写")
+	}
+	if !IsMd5Equal(sum, sum) {
+		t.Error("IsMd5Equal 应当接受相同摘要")
+	}
+	if IsMd5Equal(sum, sum[:31]+"f") {
+		t.Error("IsMd5Equal 不应当接受不同的摘要")
+	}
+	if IsMd5Equal("", "") {
+		t.Error("IsMd5Equal 空串不应当相等，否则空配置会被当成匹配")
 	}
 }

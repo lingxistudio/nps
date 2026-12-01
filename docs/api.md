@@ -36,11 +36,20 @@ POST /auth/gettime
 ```
 POST /auth/getauthkey
 ```
-将返回加密后的authKey，采用aes cbc加密，请使用与服务端配置文件中cryptKey相同的密钥进行解密
+将返回加密后的authKey，采用aes cbc加密，密钥为服务端配置文件中的`auth_crypt_key`，每次请求随机生成 IV 并作为 `iv` 字段一起返回。
 
-**注意：** nps配置文件中`auth_crypt_key`需为16位
-- 解密密钥长度128
-- 偏移量与密钥相同
+三道闸门，任一不满足都只返回 `{"status":0,"msg":"..."}`：
+
+- `auth_key` 必须已配置（留空时没有任何东西可取）；
+- `auth_crypt_key` 必须是 16 位且不能是默认值（`1234567812345678`、`0123456789abcdef` 等）；
+- 来源 IP 必须在 `auth_ip` 里；`auth_ip` 留空时只允许本机回环。
+
+```json
+{"status":1,"crypt_auth_key":"<hex 密文>","iv":"<hex IV>","crypt_type":"aes cbc"}
+```
+
+- 解密密钥长度128，即 16 字节的 `auth_crypt_key`
+- 解密 IV 使用响应里的 `iv` 字段（旧版本固定用密钥当 IV，这是被移除的不安全做法）
 - 补码方式pkcs5padding
 - 解密串编码方式 十六进制
 

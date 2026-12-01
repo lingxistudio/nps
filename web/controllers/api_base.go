@@ -94,8 +94,11 @@ func (s *ApiController) apiGuard(write bool) bool {
 
 	apiKey := apiConfig("api_key")
 	if apiKey == "" {
+		// 默认配置里没有 api_key，这条 503 是新装用户唯一能看到的线索，
+		// 因此直接给出配置文件路径与最短启用示例，省掉"文档翻了半天还是 503"。
 		s.apiFail(http.StatusServiceUnavailable, apiCodeDisabled,
-			"REST API is disabled, set api_key in nps.conf to enable it")
+			fmt.Sprintf("REST API is disabled, add a line 'api_key=YOUR_KEY' (8-64 chars, letters/digits/-/_) to %s and restart nps, "+
+				"or set it in the admin page /setting/index", confFilePath()))
 		return false
 	}
 

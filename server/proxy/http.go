@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -59,31 +58,50 @@ func (s *httpServer) Start() error {
 	if s.errorContent, err = common.ReadAllFromFile(filepath.Join(common.GetRunPath(), "web", "static", "page", "error.html")); err != nil {
 		s.errorContent = []byte("nps 404")
 	}
+	// 域名代理端口原来在 goroutine 里监听失败就 os.Exit(0)。同机跑 nginx/apache 时
+	// 80/443 早被它们占住，nps 拿到 EADDRINUSE 会把 web 管理和已建好的隧道一起带走，
+	// 表现为进程莫名消失（退出码 0，systemd 还认为它正常退出）。现在只关掉这一项监听。
+	var listenErr error
+	wanted, started := 0, 0
 	if s.httpPort > 0 {
+		wanted++
 		s.httpServer = s.NewServer(s.httpPort, "http")
-		go func() {
-			l, err := connection.GetHttpListener()
-			if err != nil {
-				logs.Error(err)
-				os.Exit(0)
-			}
-			err = s.httpServer.Serve(l)
-			if err != nil {
-				logs.Error(err)
-				os.Exit(0)
-			}
-		}()
+		l, err := connection.GetHttpListener()
+		if err != nil {
+			listenErr = err
+			logs.Error("http proxy cannot listen on port %d (%v); another web server (nginx/apache) is probably "+
+				"holding it, so the domain based http proxy is off and nps keeps running. Put a free port in "+
+				"http_proxy_port, or leave http_proxy_port empty and reverse proxy web_port from nginx.", s.httpPort, err)
+		} else {
+			started++
+			go func() {
+				if err := s.httpServer.Serve(l); err != nil && err != http.ErrServerClosed {
+					logs.Error("http proxy server on port %d stopped: %s", s.httpPort, err)
+				}
+			}()
+		}
 	}
 	if s.httpsPort > 0 {
+		wanted++
 		s.httpsServer = s.NewServer(s.httpsPort, "https")
-		go func() {
-			s.httpsListener, err = connection.GetHttpsListener()
-			if err != nil {
-				logs.Error(err)
-				os.Exit(0)
-			}
-			logs.Error(NewHttpsServer(s.httpsListener, s.bridge, s.useCache, s.cacheLen).Start())
-		}()
+		l, err := connection.GetHttpsListener()
+		if err != nil {
+			listenErr = err
+			logs.Error("https proxy cannot listen on port %d (%v); another web server (nginx/apache) is probably "+
+				"holding it, so the domain based https proxy is off and nps keeps running. Put a free port in "+
+				"https_proxy_port, or leave https_proxy_port empty and terminate TLS in nginx.", s.httpsPort, err)
+		} else {
+			started++
+			s.httpsListener = l
+			go func() {
+				if err := NewHttpsServer(l, s.bridge, s.useCache, s.cacheLen).Start(); err != nil {
+					logs.Error("https proxy server on port %d stopped: %s", s.httpsPort, err)
+				}
+			}()
+		}
+	}
+	if wanted > 0 && started == 0 {
+		return listenErr
 	}
 	return nil
 }

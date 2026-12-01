@@ -113,13 +113,21 @@ docker run -d --name nps --net=host -v /opt/nps/conf:/conf ffdfgdfg/nps
 | --- | --- | --- |
 | `bridge_port` | 8024 | 客户端连接端口（`bridge_type=tcp` 时） |
 | `web_port` | 8080 | 后台管理 |
-| `http_proxy_port` | 80 | HTTP 代理穿透入口 |
-| `https_proxy_port` | 443 | HTTPS 代理穿透入口 |
+| `http_proxy_port` | 80 | HTTP 代理穿透入口（同机跑 nginx 时留空） |
+| `https_proxy_port` | 443 | HTTPS 代理穿透入口（同机跑 nginx 时留空） |
 | `p2p_port` | 6000 | P2P 模式（用 p2p 才需要） |
+
+`http_proxy_port` / `https_proxy_port` 是 nps 自己直接监听的端口，和 nginx 抢同一个口：谁后启动谁报 `address already in use`。要两者共存，把这两项留空、由 nginx 反代到 `web_port`（内网域名映射改用 tcp 隧道），或者让 nps 占 80/443、nginx 换端口并用 `allow_local_proxy` 把指定域名交回本地。端口被占用时 nps 只跳过这一项监听并打印原因，不再让整个进程退出；详见 `README_zh.md`「与 Nginx 共存」。
 
 启用 p2p 必须同时配 `p2p_ip`（本机公网地址）和 `p2p_port`，并在防火墙放行 `p2p_port ~ p2p_port+2` 三个 UDP 端口。两项都缺时服务端不会开启 p2p，客户端会明确报 `p2p is not enabled on this server, set p2p_port (and p2p_ip) in nps.conf`；`p2p_ip` 留空时依次回退 `public_ip`、`external_ip`。
 
-上线前至少改这三处：`public_vkey`、`web_username`、`web_password`；`runmode` 保持 `pro` 以外还要注意 `web_host` 只影响访问域名，不填也能登录。
+上线前必须处理这几处，它们都直接决定后台/网桥是否被人拿到：
+
+- `web_password`（默认 `admin/123`）改成强口令；`web_username` 可顺手改掉；
+- `auth_key` 留空时签名退化成 `md5(timestamp)`，任何人取到服务端时间就能免登录进后台——0.29.0 起留空即关闭这条路径；要用签名登录就配一个随机 `auth_key`；
+- 用到 `/auth/getauthkey` 时，`auth_crypt_key` 必须是 16 位随机串（默认值会被拒绝），并在 `auth_ip` 里限定来源，留空只允许本机；
+- `public_vkey` 少于 8 位或命中弱口令表时启动会直接禁用该模式，并用错误日志说明原因；不需要配置文件模式就保持留空；
+- `runmode` 保持 `pro`；`web_host` 只影响访问域名，不填也能登录。
 
 `bridge_type` 决定客户端到服务端的控制通道：`tcp`（默认，明文）、`kcp`（UDP 加速）、`tls`（控制通道 TLS，证书取 `bridge_cert_file` / `bridge_key_file`，未配置用内建自签）。切到 `tls` 后客户端必须用 `-type=tls` / `conn_type=tls`，两端不一致会直接连不上。
 
@@ -135,7 +143,7 @@ docker run -d --name nps --net=host -v /opt/nps/conf:/conf ffdfgdfg/nps
 [common]
 server_addr=nps.example.com:8024
 conn_type=tcp
-vkey=你的public_vkey
+vkey=你的客户端vkey（服务端客户端列表里复制；不是 public_vkey 就填该客户端自身的 vkey）
 auto_reconnection=true
 ```
 
@@ -187,7 +195,7 @@ curl -s -X PUT -H "X-Api-Key: change-me" -H "Content-Type: application/json" \
 
 ### 客户端里的隧道定义
 
-`npc.conf` 中除 `[common]` 外的每个 `[section]` 就是一条隧道，`mode` 决定类型：`tcp` / `udp` / `httpProxy` / `socks5` / `secret` / `p2p` / `file`。示例见包内自带的 `conf/npc.conf`。
+`npc.conf` 中除 `[common]` 外的每个 `[section]` 就是一条隧道，`mode` 决定类型：`tcp` / `udp` / `httpProxy` / `socks5` / `shadowsocks` / `secret` / `p2p` / `file`。`shadowsocks` 隧道的 `auth_user` 填加密方式（`aes-256-gcm` / `aes-128-gcm`）、`auth_pass` 填密码。示例见包内自带的 `conf/npc.conf`。
 
 ---
 

@@ -14,7 +14,7 @@ NPS is a lightweight, high-performance, powerful **intranet penetration** proxy 
 
 ## Feature
 
-- Comprehensive protocol support, compatible with almost all commonly used protocols, such as tcp, udp, http(s), socks5, p2p, http proxy ...
+- Comprehensive protocol support, compatible with almost all commonly used protocols, such as tcp, udp, http(s), socks5, socks4/4a, shadowsocks, p2p, http proxy ...
 - Full platform compatibility (linux, windows, macos, Synology, etc.), support installation as a system service simply.
 - Comprehensive control, both client and server control are allowed.
 - Https integration, support to convert backend proxy and web services to https, and support multiple certificates.
@@ -23,6 +23,9 @@ NPS is a lightweight, high-performance, powerful **intranet penetration** proxy 
 - Powerful extension functions, everything is available (cache, compression, encryption, traffic limit, bandwidth limit, port reuse, etc.)
 - Domain name resolution has functions such as custom headers, 404 page configuration, host modification, site protection, URL routing, and pan-resolution.
 - Multi-user and user registration support on server.
+- The socks tunnel accepts SOCKS5, SOCKS4 and SOCKS4a on the same port.
+- Built-in Shadowsocks proxy (AEAD 2017, aes-128-gcm / aes-256-gcm), any standard SS client can connect.
+- Built-in VPN deployment planner: decides whether PPTP / L2TP / IPsec / IKEv2 / SSTP can ride a tunnel or must terminate at the edge, and generates the accel-pppd / strongSwan config.
 
 **Didn't find the feature you want? It doesn't matter, click [Enter the document](https://ehang-io.github.io/nps/) to find it!**
 
@@ -48,7 +51,7 @@ For windows, run cmd as administrator and enter the installation directory ```np
 
 The default configuration file of nps use 80，443，8080，8024 ports
 
-80 and 443 ports for host mode default ports
+80 and 443 ports for host mode default ports (leave them empty when nginx already owns 80/443, see "Running behind nginx" below)
 
 8080 for web management access port
 
@@ -74,6 +77,127 @@ For windows, run cmd as administrator and enter the program directory ```nps.exe
 
 
 If you need to register to the system service, you can check [Register to the system service](https://ehang-io.github.io/nps/#/use?id=注册到系统服务)
+
+### Running behind nginx (80/443 conflict)
+
+`http_proxy_port` / `https_proxy_port` are ports nps listens on itself (default 80/443), so it competes with
+nginx on the same host: whichever starts second fails (`bind() to 0.0.0.0:80 failed (98: Address already in use)`).
+Since 0.29.1 a busy port only disables that single listener with a clear log line instead of exiting the whole
+process, but to run both, pick one of:
+
+**A. nginx owns 80/443 (recommended)** — nps only serves tunnels and the admin page:
+
+```ini
+# nps.conf
+http_proxy_port=
+https_proxy_port=
+web_port=8080
+```
+
+```nginx
+server {
+    listen 80;
+    server_name nps.example.com;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+```
+
+Publish intranet sites through a `mode=tcp` tunnel and let nginx `server_name` reverse proxy to that port.
+For a sub path deployment set `web_base_url=/nps` and use `location /nps/`.
+
+**B. nps owns 80/443** — move nginx to another port and enable `allow_local_proxy=true`, then mark the site as
+"forward to server local" so nps hands the domain back to the local nginx.
+
+**Note:** with nginx in front, `api_allow_ip` sees the proxy address (`127.0.0.1` by default), configure it accordingly.
+
+### Security hardening (read before upgrading)
+
+Up to 0.28.0 four entries could be walked through with nothing but a default or empty value. 0.29.0 changes that:
+
+| Setting | Old behaviour | Now |
+| --- | --- | --- |
+| `auth_key` empty | signature degraded to `md5(timestamp)`; with `/auth/gettime` anyone could log into the admin panel | the path is closed while `auth_key` is empty; set a random `auth_key` if you need the signed login/legacy web api |
+| `auth_crypt_key` default | `/auth/getauthkey` handed out the auth_key ciphertext to anyone, and the shipped key decrypts it | default values (`1234567812345678` and friends) are refused, ciphertext now uses a random IV |
+| source ip | `/auth/getauthkey` open to the internet | restricted to `auth_ip`, loopback only when it is empty |
+| `public_vkey` weak | knowing `123` was enough to attach to the bridge and take over that client's public ports | shorter than 8 chars or on the weak list: the mode is disabled at startup with an error log |
+
+Checklist:
+
+```ini
+# nps.conf
+web_password=<strong password>       # default is admin/123
+auth_key=<random string>             # only if you call the signed api; keep empty otherwise
+#auth_crypt_key=<16 random chars>    # only if you need /auth/getauthkey
+#auth_ip=127.0.0.1,10.0.0.0/8
+#public_vkey=<8+ random chars>       # leave empty to keep config-file mode off
+```
+
+### Proxy and VPN tunnels
+`nps` is not a VPN protocol stack: it moves an intranet exit to a public port, and what a public port speaks depends on the tunnel mode.
+
+| Tunnel mode | Protocol on the public port | Notes |
+| --- | --- | --- |
+| `tcp` / `udp` | any TCP / UDP | carries WireGuard (UDP), OpenVPN, SOCKS, Shadowsocks, anything on top of TCP/UDP |
+| `socks5` | SOCKS5 + SOCKS4 + SOCKS4a | one port serves all three, auth optional |
+| `shadowsocks` | Shadowsocks (AEAD 2017, TCP) | method in the auth user field, password in the auth password field |
+| `httpProxy` / `https` | HTTP / HTTPS proxy | host and port proxy |
+
+- **WireGuard** only speaks UDP. Map the UDP port of the intranet machine with a `mode=udp` tunnel and point the peer at the public address; `nps` does not parse the packets, keys and peers stay on the WireGuard side.
+- **PPTP** uses TCP 1723 for control but GRE (IP protocol 47) for data. GRE is neither TCP nor UDP, so a tunnel cannot carry it: put the PPTP server on a machine with a real public address and GRE allowed. See [VPN servers](#vpn-servers-pptp--l2tp--ipsec--ikev2--sstp) for the full picture and alternatives.
+- **Shadowsocks** tunnels support `aes-256-gcm` and `aes-128-gcm` only (`chacha20-ietf-poly1305` would need an extra dependency) and do not relay SS UDP.
+
+```bash
+curl -s -X POST http://127.0.0.1:8080/api/v1/tunnels \
+  -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
+  -d '{"client_id":2,"mode":"shadowsocks","port":8388,
+       "auth_user":"aes-256-gcm","auth_pass":"s3cret"}'
+```
+
+### VPN servers (PPTP / L2TP / IPsec / IKEv2 / SSTP)
+`nps` still is not a VPN protocol stack — GRE and native ESP are neither TCP nor UDP, and a tunnel has no envelope for them — but it does work out how each protocol has to be deployed and generates the server config for you:
+
+| Protocol | Data plane | How it is carried | Server implementation |
+| --- | --- | --- | --- |
+| `sstp` | PPP over TLS (TCP 443) | one `mode=tcp` tunnel | accel-pppd |
+| `ikev2` | IKE UDP 500 + ESP over UDP 4500 | two `mode=udp` tunnels | strongSwan |
+| `l2tp` | L2TP UDP 1701 + IPsec NAT-T 4500 | three `mode=udp` tunnels | accel-pppd + strongSwan |
+| `pptp` | GRE (IP protocol 47) | not tunnelable, edge only | accel-pppd |
+| `ipsec` | native ESP (IP protocol 50) | not tunnelable, edge only | strongSwan |
+
+```bash
+# ports and limitations of every protocol
+curl -s -H "Authorization: Bearer $API_KEY" http://127.0.0.1:8080/api/v1/vpn/protocols
+
+# deployment plan for SSTP: tunnels + accel-ppp.conf + steps + warnings
+curl -s -X POST http://127.0.0.1:8080/api/v1/vpn/plan \
+  -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
+  -d '{"protocol":"sstp","public_host":"vpn.example.com","target":"192.168.1.10:443",
+       "pool":"192.168.100.0/24","users":[{"name":"alice","password":"s3cret"}]}'
+```
+
+The response carries `tunnels` (mappings to create on `nps`), `files` (config text ready to be written), `steps` (commands in order) and `warnings`. The endpoint only computes: it writes nothing and starts nothing, because touching `/etc` and restarting services needs root and belongs in a deploy script.
+
+- **Certificate SAN**: SSTP and IKEv2 certificates must cover the address the client connects to, otherwise Windows reports an invalid certificate and gives up.
+- **PPTP with only 1723 open**: GRE has no port, so the firewall must allow IP protocol 47 as well, or you get "dial-up succeeded but nothing loads".
+- **IKEv2 with only 500 mapped**: clients behind NAT always use NAT-T, so a missing 4500 means phase 1 succeeds and no data flows.
+
+Behind NAT, GRE from PPTP clients is routinely dropped, especially with several clients; use `sstp` for legacy Windows machines and `ikev2` for everything modern.
+
+#### Resource use and long-lived connections
+
+The generated config is already tuned for "leave it running":
+
+- **strongSwan**: `mobike = yes` migrates the SA when a client switches networks (Wi-Fi ↔ 4G) instead of forcing a full reconnect; `dpd_delay=30s` / `dpd_timeout=90s` reclaims dead SAs so they stop holding pool addresses; IKE SA rekeys every 4h and child SAs every 1h, with `over_time` / `rand_time` spreading rekeys out so a fleet of clients does not renegotiate at the same instant.
+- **accel-pppd**: `verbose=0` (session logging gets expensive past a few hundred connections — flip it to 1 only while debugging); `thread-count` defaults to 4, drop it to 2 on a small box serving a few dozen clients; `single-session=replace` replaces the old session when an account dials twice, use `allow` (or one account per device) if devices share an account.
+- **Tunnel side**: `mode=udp` keeps one session per source address and reclaims it after 120 idle seconds; each task caps concurrently processed datagrams (1024) and drops the excess, which is normal UDP behaviour, so goroutines cannot grow with traffic. **Do not disable the client's NAT-T keepalive** (Windows and strongSwan send one every 20~30s): once the SA is up the data plane can stay silent for a long time, and without keepalives the mapping is reclaimed and the client has to reconnect.
+- **Fixed in 0.30.0**: any connection that went quiet for 5 seconds used to be torn down by the client-side tail logic — idle SSH/RDP/database sessions and UDP tunnel mappings alike. Now the idle cleanup only kicks in after one direction has actually ended, so silence no longer means disconnect.
+- The plan's `steps` include a `logrotate` config: `/var/log/accel-ppp` fills the disk if it is never rotated.
 
 ### Configuration
 - After the client connects, configure the corresponding penetration service in the web.

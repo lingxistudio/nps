@@ -50,5 +50,8 @@ func apiNamespace(prefix string) *beego.Namespace {
 
 		beego.NSRouter("/hosts", &controllers.ApiController{}, "get:ListHosts;post:CreateHost"),
 		beego.NSRouter("/hosts/:id", &controllers.ApiController{}, "get:GetHost;delete:DeleteHost"),
+
+		beego.NSRouter("/vpn/protocols", &controllers.ApiController{}, "get:VpnProtocols"),
+		beego.NSRouter("/vpn/plan", &controllers.ApiController{}, "post:VpnPlan"),
 	)
 }

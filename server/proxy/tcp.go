@@ -113,19 +113,20 @@ func (s *WebServer) Start() error {
 	beego.BConfig.WebConfig.Session.SessionOn = true
 	beego.SetStaticPath(beego.AppConfig.String("web_base_url")+"/static", filepath.Join(common.GetRunPath(), "web", "static"))
 	beego.SetViewsPath(filepath.Join(common.GetRunPath(), "web", "views"))
-	err := errors.New("Web management startup failure ")
-	var l net.Listener
-	if l, err = connection.GetWebManagerListener(); err == nil {
-		beego.InitBeforeHTTPRun()
-		if beego.AppConfig.String("web_open_ssl") == "true" {
-			keyPath := beego.AppConfig.String("web_key_file")
-			certPath := beego.AppConfig.String("web_cert_file")
-			err = http.ServeTLS(l, beego.BeeApp.Handlers, certPath, keyPath)
-		} else {
-			err = http.Serve(l, beego.BeeApp.Handlers)
-		}
+	l, err := connection.GetWebManagerListener()
+	if err != nil {
+		logs.Error("web management cannot listen on port %s (%v); the port is probably taken by another program "+
+			"(nginx/apache), so bridge and tunnels keep working while only the admin page is down. Change web_port, "+
+			"or leave web_port empty and reverse proxy web_port from nginx.", beego.AppConfig.String("web_port"), err)
+		return err
+	}
+	beego.InitBeforeHTTPRun()
+	if beego.AppConfig.String("web_open_ssl") == "true" {
+		keyPath := beego.AppConfig.String("web_key_file")
+		certPath := beego.AppConfig.String("web_cert_file")
+		err = http.ServeTLS(l, beego.BeeApp.Handlers, certPath, keyPath)
 	} else {
-		logs.Error(err)
+		err = http.Serve(l, beego.BeeApp.Handlers)
 	}
 	return err
 }

@@ -33,15 +33,25 @@ func init() {
 	RunList = sync.Map{}
 }
 
-//init task from db
+// init task from db
 func InitFromCsv() {
 	//Add a public password
 	if vkey := beego.AppConfig.String("public_vkey"); vkey != "" {
-		c := file.NewClient(vkey, true, true)
-		file.GetDb().NewClient(c)
-		// 这里原来还会执行 RunList.Store(c.Id, nil)，把客户端 id 塞进“任务运行表”。
-		// 客户端 id 与任务 id 是两个独立的序列，第一个任务很容易撞上公共客户端的 id，
-		// 于是一个刚创建、根本没监听的隧道会被判定成“运行中”。运行状态只登记任务。
+		// public_vkey 模式下，任何人拿到这个值就能连上 bridge、接管该客户端的全部公网端口，
+		// 也就是把隧道流量导到自己的机器上。默认配置里的 123 这类值等于公开入口，
+		// 因此弱口令直接拒绝启用，而不是打个警告继续跑。
+		if len(vkey) < 8 || common.IsWeakSecret(vkey) {
+			logs.Error("public_vkey mode is disabled: %q is too weak (need at least 8 chars and not a "+
+				"default/weak value). Set a random string, or leave public_vkey empty to turn this mode off.", vkey)
+		} else {
+			c := file.NewClient(vkey, true, true)
+			if err := file.GetDb().NewClient(c); err != nil {
+				logs.Error("add public client failed:", err)
+			}
+			// 这里原来还会执行 RunList.Store(c.Id, nil)，把客户端 id 塞进“任务运行表”。
+			// 客户端 id 与任务 id 是两个独立的序列，第一个任务很容易撞上公共客户端的 id，
+			// 于是一个刚创建、根本没监听的隧道会被判定成“运行中”。运行状态只登记任务。
+		}
 	}
 	//Initialize services in server-side files
 	file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
@@ -52,7 +62,7 @@ func InitFromCsv() {
 	})
 }
 
-//get bridge command
+// get bridge command
 func DealBridgeTask() {
 	for {
 		select {
@@ -84,7 +94,7 @@ func DealBridgeTask() {
 	}
 }
 
-//start a new server
+// start a new server
 func StartNewServer(bridgePort int, cnf *file.Tunnel, bridgeType string, bridgeDisconnect int) {
 	//公网地址只认配置，不再向第三方站点探测（避免地址外泄与首次请求阻塞）
 	common.SetExternalIp(beego.AppConfig.DefaultString("external_ip", ""))
@@ -127,7 +137,7 @@ func dealClientFlow() {
 	}
 }
 
-//new a server by mode name
+// new a server by mode name
 func NewMode(Bridge *bridge.Bridge, c *file.Tunnel) proxy.Service {
 	var service proxy.Service
 	switch c.Mode {
@@ -143,6 +153,8 @@ func NewMode(Bridge *bridge.Bridge, c *file.Tunnel) proxy.Service {
 		service = proxy.NewTunnelModeServer(proxy.ProcessFtp, Bridge, c)
 	case "socks5":
 		service = proxy.NewSock5ModeServer(Bridge, c)
+	case "shadowsocks":
+		service = proxy.NewShadowsocksModeServer(Bridge, c)
 	case "httpProxy":
 		service = proxy.NewTunnelModeServer(proxy.ProcessHttp, Bridge, c)
 	case "tcpTrans":
@@ -169,7 +181,7 @@ func NewMode(Bridge *bridge.Bridge, c *file.Tunnel) proxy.Service {
 	return service
 }
 
-//stop server
+// stop server
 func StopServer(id int) error {
 	//if v, ok := RunList[id]; ok {
 	if v, ok := RunList.Load(id); ok {
@@ -194,7 +206,7 @@ func StopServer(id int) error {
 	return errors.New("task is not running")
 }
 
-//add task
+// add task
 func AddTask(t *file.Tunnel) error {
 	if t.Mode == "secret" || t.Mode == "p2p" {
 		logs.Info("secret task %s start ", t.Remark)
@@ -212,7 +224,13 @@ func AddTask(t *file.Tunnel) error {
 		RunList.Store(t.Id, svr)
 		go func() {
 			if err := svr.Start(); err != nil {
-				logs.Error("clientId %d taskId %d start error %s", t.Client.Id, t.Id, err)
+				// 域名代理 / web 管理这类任务没有 Client，原来直接取 t.Client.Id 会空指针 panic，
+				// 端口被占（例如同机 nginx）时就变成整个进程崩溃
+				clientId := 0
+				if t.Client != nil {
+					clientId = t.Client.Id
+				}
+				logs.Error("clientId %d taskId %d start error %s", clientId, t.Id, err)
 				//delete(RunList, t.Id)
 				RunList.Delete(t.Id)
 				return
@@ -224,7 +242,7 @@ func AddTask(t *file.Tunnel) error {
 	return nil
 }
 
-//start task
+// start task
 func StartTask(id int) error {
 	if t, err := file.GetDb().GetTask(id); err != nil {
 		return err
@@ -236,7 +254,7 @@ func StartTask(id int) error {
 	return nil
 }
 
-//delete task
+// delete task
 func DelTask(id int) error {
 	//if _, ok := RunList[id]; ok {
 	if _, ok := RunList.Load(id); ok {
@@ -249,7 +267,7 @@ func DelTask(id int) error {
 	return file.GetDb().DelTask(id)
 }
 
-//get task list by page num
+// get task list by page num
 func GetTunnel(start, length int, typeVal string, clientId int, search string) ([]*file.Tunnel, int) {
 	list := make([]*file.Tunnel, 0)
 	var cnt int
@@ -289,7 +307,7 @@ func GetTunnel(start, length int, typeVal string, clientId int, search string) (
 	return list, cnt
 }
 
-//get client list
+// get client list
 func GetClientList(start, length int, search, sort, order string, clientId int) (list []*file.Client, cnt int) {
 	list, cnt = file.GetDb().GetClientList(start, length, search, sort, order, clientId)
 	dealClientData()
@@ -328,7 +346,7 @@ func dealClientData() {
 	return
 }
 
-//delete all host and tasks by client id
+// delete all host and tasks by client id
 func DelTunnelAndHostByClientId(clientId int, justDelNoStore bool) {
 	var ids []int
 	file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
@@ -360,7 +378,7 @@ func DelTunnelAndHostByClientId(clientId int, justDelNoStore bool) {
 	}
 }
 
-//close the client
+// close the client
 func DelClientConnect(clientId int) {
 	Bridge.DelClient(clientId)
 }
@@ -463,7 +481,7 @@ func GetDashboardData() map[string]interface{} {
 	return data
 }
 
-//按配置间隔把内存里的数据落盘，进程内只启动一次
+// 按配置间隔把内存里的数据落盘，进程内只启动一次
 func startFlowStore() {
 	minute, err := beego.AppConfig.Int("flow_store_interval")
 	if err != nil || minute <= 0 {
@@ -491,7 +509,7 @@ var (
 	ioRecvCache   int64
 )
 
-//后台每秒采样一次网卡速率，供 dashboard 直接读取
+// 后台每秒采样一次网卡速率，供 dashboard 直接读取
 func startIOSampler() {
 	ioSamplerOnce.Do(func() {
 		go func() {
