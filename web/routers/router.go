@@ -21,6 +21,7 @@ func Init() {
 			beego.NSAutoRouter(&controllers.ClientController{}),
 			beego.NSAutoRouter(&controllers.AuthController{}),
 			beego.NSAutoRouter(&controllers.SettingController{}),
+			beego.NSAutoRouter(&controllers.VpnController{}),
 		)
 		beego.AddNamespace(ns)
 	} else {
@@ -30,6 +31,7 @@ func Init() {
 		beego.AutoRouter(&controllers.ClientController{})
 		beego.AutoRouter(&controllers.AuthController{})
 		beego.AutoRouter(&controllers.SettingController{})
+		beego.AutoRouter(&controllers.VpnController{})
 	}
 }
 

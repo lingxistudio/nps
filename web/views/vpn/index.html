@@ -1,0 +1,227 @@
+<div class="wrapper wrapper-content animated fadeInRight">
+    <div class="row">
+        <div class="col-lg-12">
+            <div class="alert alert-info" langtag="info-vpnintro"></div>
+        </div>
+    </div>
+    <div class="row">
+        <div class="col-lg-5">
+            <div class="ibox float-e-margins">
+                <h3 class="ibox-title" langtag="word-vpnplan"></h3>
+                <div class="ibox-content">
+                    {{if .err}}
+                    <div class="alert alert-danger">{{.err}}</div>
+                    {{end}}
+                    <form method="post" action="{{.web_base_url}}/vpn/index">
+                        <div class="form-group">
+                            <label class="control-label font-bold" langtag="word-vpnprotocol"></label>
+                            <select class="form-control" name="protocol">
+                                {{range .protocols}}
+                                <option value="{{.Name}}" {{if eq true .Selected}}selected{{end}}>{{.Title}} — {{.Backend}}</option>
+                                {{end}}
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label class="control-label font-bold" langtag="word-publichost"></label>
+                            <input class="form-control" type="text" name="public_host"
+                                   value="{{.form.public_host}}" placeholder="vpn.example.com">
+                            <span class="help-block m-b-none" langtag="info-publichost"></span>
+                        </div>
+                        <div class="form-group">
+                            <label class="control-label font-bold" langtag="word-vpntarget"></label>
+                            <input class="form-control" type="text" name="target"
+                                   value="{{.form.target}}" placeholder="10.0.0.1:443">
+                            <span class="help-block m-b-none" langtag="info-vpntarget"></span>
+                        </div>
+                        <div class="form-group">
+                            <label class="control-label font-bold" langtag="word-vpnpool"></label>
+                            <input class="form-control" type="text" name="pool"
+                                   value="{{.form.pool}}" placeholder="192.168.100.0/24">
+                            <span class="help-block m-b-none" langtag="info-vpnpool"></span>
+                        </div>
+                        <div class="form-group">
+                            <label class="control-label font-bold" langtag="word-dns"></label>
+                            <input class="form-control" type="text" name="dns"
+                                   value="{{.form.dns}}" placeholder="1.1.1.1,8.8.8.8">
+                        </div>
+                        <div class="form-group">
+                            <label class="control-label font-bold" langtag="word-certcn"></label>
+                            <input class="form-control" type="text" name="cert_cn"
+                                   value="{{.form.cert_cn}}" placeholder="vpn.example.com">
+                            <span class="help-block m-b-none" langtag="info-certcn"></span>
+                        </div>
+                        <div class="form-group">
+                            <label class="control-label font-bold" langtag="word-psk"></label>
+                            <input class="form-control" type="password" name="psk"
+                                   value="" autocomplete="new-password">
+                            <span class="help-block m-b-none" langtag="info-vpnpsk"></span>
+                        </div>
+                        <div class="form-group">
+                            <label class="control-label font-bold" langtag="word-vpnusers"></label>
+                            <textarea class="form-control" name="users" rows="4"
+                                      placeholder="alice:Passw0rd&#10;bob:Passw0rd"></textarea>
+                            <span class="help-block m-b-none" langtag="info-vpnusers"></span>
+                        </div>
+                        <div class="form-group">
+                            <button class="btn btn-success" type="submit">
+                                <i class="fa fa-fw fa-lg fa-check-circle"></i> <span langtag="word-generateplan"></span>
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+        <div class="col-lg-7">
+            <div class="ibox float-e-margins">
+                <h3 class="ibox-title" langtag="word-vpnprotocols"></h3>
+                <div class="ibox-content">
+                    <table class="table table-bordered table-sm">
+                        <thead>
+                        <tr>
+                            <th langtag="word-vpnprotocol"></th>
+                            <th langtag="word-vpntransport"></th>
+                            <th langtag="word-vpnports"></th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        {{range .protocols}}
+                        <tr>
+                            <td>
+                                <strong>{{.Title}}</strong><br>
+                                <small class="text-muted">{{.Backend}}</small>
+                            </td>
+                            <td>
+                                {{if eq true .Capable}}
+                                <span class="label label-success" langtag="word-vpncapable"></span>
+                                {{else}}
+                                <span class="label label-warning" langtag="word-vpnedge"></span>
+                                {{end}}
+                            </td>
+                            <td><code>{{.PortsText}}</code></td>
+                        </tr>
+                        <tr>
+                            <td colspan="3" class="small">
+                                <ul class="list-unstyled m-b-none">
+                                    {{range .Notes}}
+                                    <li><i class="fa fa-angle-right"></i> {{.}}</li>
+                                    {{end}}
+                                </ul>
+                            </td>
+                        </tr>
+                        {{end}}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    {{if .plan}}
+    <div class="row">
+        <div class="col-lg-12">
+            <div class="ibox float-e-margins">
+                <h3 class="ibox-title">
+                    {{.plan.Title}} — <span langtag="word-vpnresult"></span>
+                </h3>
+                <div class="ibox-content">
+                    {{if eq true .plan_capable}}
+                    <div class="alert alert-success" langtag="info-vpntunnelok"></div>
+                    {{else}}
+                    <div class="alert alert-warning" langtag="info-vpnedgeonly"></div>
+                    {{end}}
+
+                    <h4 langtag="word-vpntunnels"></h4>
+                    {{if .tunnels}}
+                    <table class="table table-bordered table-sm">
+                        <thead>
+                        <tr>
+                            <th langtag="word-scheme"></th>
+                            <th langtag="word-serverport"></th>
+                            <th langtag="word-target"></th>
+                            <th langtag="word-remark"></th>
+                            <th></th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        {{range .tunnels}}
+                        <tr>
+                            <td><code>{{.Mode}}</code></td>
+                            <td>{{.Port}}</td>
+                            <td><code>{{.Target}}</code></td>
+                            <td class="small">{{.Remark}}</td>
+                            <td><a class="btn btn-primary btn-xs" href="{{.AddURL}}" langtag="word-vpncreate"></a></td>
+                        </tr>
+                        {{end}}
+                        </tbody>
+                    </table>
+                    {{else}}
+                    <p class="text-muted" langtag="info-vpntunnelnone"></p>
+                    {{end}}
+
+                    <h4 class="m-t-lg" langtag="word-vpnfiles"></h4>
+                    {{range .plan.Files}}
+                    <div class="m-b-md">
+                        <p class="m-b-xs"><code>{{.Path}}</code>
+                            <button class="btn btn-white btn-xs" type="button" onclick="lyCopyPre(this)" langtag="word-copy"></button>
+                        </p>
+                        <pre class="ly-code">{{.Content}}</pre>
+                    </div>
+                    {{end}}
+
+                    <h4 class="m-t-lg" langtag="word-vpnsteps"></h4>
+                    <ol class="small">
+                        {{range .plan.Steps}}
+                        <li class="m-b-xs">{{.}}</li>
+                        {{end}}
+                    </ol>
+
+                    {{if .plan.Warnings}}
+                    <h4 class="m-t-lg" langtag="word-vpnwarnings"></h4>
+                    <ul class="list-unstyled small">
+                        {{range .plan.Warnings}}
+                        <li class="m-b-xs"><i class="fa fa-exclamation-triangle text-warning"></i> {{.}}</li>
+                        {{end}}
+                    </ul>
+                    {{end}}
+
+                    <h4 class="m-t-lg" langtag="word-vpnclient"></h4>
+                    <ul class="list-unstyled small">
+                        <li langtag="word-vpnclientkind"></li>
+                        <li>{{.plan.Client.Kind}}</li>
+                        <li class="m-t-xs" langtag="word-vpnclientaddr"></li>
+                        <li><code>{{.plan.Client.Server}}</code></li>
+                        {{if .plan.Client.Accounts}}
+                        <li class="m-t-xs" langtag="word-vpnclientusers"></li>
+                        <li><code>{{range .plan.Client.Accounts}}{{.}} {{end}}</code></li>
+                        {{end}}
+                        {{if .plan.Client.Note}}
+                        <li class="m-t-xs text-muted">{{.plan.Client.Note}}</li>
+                        {{end}}
+                    </ul>
+                </div>
+            </div>
+        </div>
+    </div>
+    {{end}}
+</div>
+
+<script type="text/javascript">
+    function lyCopyPre(btn) {
+        var pre = btn.parentNode.parentNode.querySelector("pre");
+        if (!pre) {
+            return;
+        }
+        var text = pre.innerText || pre.textContent;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text);
+        } else {
+            var ta = document.createElement("textarea");
+            ta.value = text;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            document.body.removeChild(ta);
+        }
+    }
+</script>
+</div>

@@ -100,6 +100,12 @@
                     <a href="{{.web_base_url}}/index/file"><i class="fa fa-briefcase fa-lg"></i>
                     <span class="nav-label" langtag="scheme-file"></span></a>
                 </li>
+                {{if eq true .isAdmin}}
+                <li class="{{if eq "vpn" .menu}}active{{end}}">
+                    <a href="{{.web_base_url}}/vpn/index"><i class="fa fa-shield-alt fa-lg"></i>
+                    <span class="nav-label" langtag="word-vpn"></span></a>
+                </li>
+                {{end}}
                 <li class="ly-nav-group"><span class="ly-nav-title" langtag="word-group-support"></span></li>
                 {{if eq true .isAdmin}}
                 <li class="{{if eq "setting" .menu}}active{{end}}">

@@ -38,6 +38,7 @@ nps是一款轻量级、高性能、功能强大的**内网穿透**代理服务�
 - SOCKS 隧道同时兼容 SOCKS5、SOCKS4 与 SOCKS4a，一个端口应付新老客户端
 - 内置 Shadowsocks（AEAD，aes-128-gcm / aes-256-gcm）加密代理，客户端直接用标准 SS 客户端连接
 - 内置 VPN 服务端部署计划：判定 PPTP / L2TP / IPsec / IKEv2 / SSTP 该走隧道还是边界机终结，并直接生成 accel-pppd 与 strongSwan 配置
+- 后台「VPN 服务」页可视化上述计划：选协议、填地址池与账号即出隧道清单、配置文件与客户端参数，可透传的协议一键跳到预填好的新建隧道表单
 
 **没找到你想要的功能？不要紧，点击[进入文档](https://ehang-io.github.io/nps)查找吧**
 ## 快速开始

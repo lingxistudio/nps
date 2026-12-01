@@ -103,6 +103,9 @@ func (s *IndexController) Add() {
 	if s.Ctx.Request.Method == "GET" {
 		s.Data["type"] = s.getEscapeString("type")
 		s.Data["client_id"] = s.getEscapeString("client_id")
+		// VPN 页面会带着 port/target 跳过来，预填好省得手抄
+		s.Data["port"] = s.getEscapeString("port")
+		s.Data["target"] = s.getEscapeString("target")
 		s.SetInfo("add tunnel")
 		s.display()
 	} else {

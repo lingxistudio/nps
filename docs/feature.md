@@ -504,6 +504,25 @@ SOCKS4a 的域名（IP 为 `0.0.0.x` 时跟在 USERID 后面）同样解析，`B
 - 生成物默认按长期在线调过：`swanctlConf()` 固定写 `mobike`（IKEv2 换网不重连）、`dpd_delay`/`dpd_timeout`（死 SA 不占地址池）、`rekey_time`/`over_time`/`rand_time`（重协商摊开，不集体重协商）；`accelConf()` 固定 `verbose=0`、`thread-count` 随规模调、`single-session=replace`
 - 承载方式是 `mode=udp` 的协议，`warnings` 里会说明 nps 侧的空闲会话回收（120 秒）与客户端 NAT-T keepalive 的关系：keepalive 关掉后 SA 建成再静默，映射会被回收
 
+### 后台「VPN 服务」页（0.31.0）
+
+0.30.0 只把这个能力做成了 `/api/v1/vpn/plan`，后台里一行入口都没有，用起来会以为 nps 根本没有 VPN 功能。0.31.0 加了一个页面（`穿透管理 → VPN 服务`，`web/controllers/vpn.go` + `web/views/vpn/index.html`）：
+
+- 左栏是生成表单：协议、客户端连接地址、内网服务端地址、地址池、DNS、证书 CN/SAN、PSK、VPN 账号（一行一个 `用户名:密码`）
+- 右栏是协议矩阵：每种协议的承载方式（可走隧道 / 仅边界机终结）、要放行的端口，以及 GRE/ESP、NAT-T 这类容易踩的限制说明
+- 提交后在同页给出隧道清单、配置文本、操作步骤、注意事项与客户端填写参数，配置可一键复制
+- 可透传的协议（SSTP / IKEv2 / L2TP）每条隧道后面有「新建隧道」按钮，跳到 `/index/add?type=…&port=…&target=…&remark=…`，`IndexController.Add()` 会把 `port` / `target` 预填进表单，不用手抄
+- PPTP 与 IPsec 不会给出隧道清单，只给配置与边界机部署步骤，并明确写出「硬映射端口只会得到一个收不到包的端口」
+- 页面和接口行为一致：只生成文本，不写 `/etc`、不启进程；含账号与 PSK，因此只对管理员开放（子账号访问得到 403 页）
+- 回填时只恢复 `public_host` / `target` / `pool` / `dns` / `cert_cn`，密码与 PSK 不回写进 HTML，避免明文留在页面源码里
+
+页面实测（`web_port=18091`，登录后提交 SSTP 与 IKEv2）：
+
+- SSTP：隧道清单一条 `tcp 443 → 10.0.0.1:443`，`/etc/accel-ppp.conf` 含 `[sstp]`、`[ip-pool] 192.168.50.x`、`[chap-secrets] alice=*Pass1234`，步骤里带证书 SAN 与 SNAT 命令
+- IKEv2：两条 `udp` 隧道（500、4500），`swanctl.conf` 正常生成，新建链接分别指向 `port=500` 与 `port=4500`
+- PPTP / IPsec：无隧道清单、无新建链接，分别打印 `edge-only` 与「数据面不是 TCP/UDP」的说明
+- 校验分支：`ipsec` 不给 `psk` 返回「ipsec requires psk」；`pptp` 不给账号返回「at least one vpn user is required」
+
 ### 空闲连接被误杀（长连稳定性，0.30.0 已修）
 
 真正的元凶不在 UDP 层，而在 `lib/goroutine/pool.go` 的 `keepAliveTail`：它每 5 秒检查最近一次写入时间，连续 `closeLingerAfterEOF`（5 秒）没有流量就关闭两端。本意是「一端已经 EOF、响应也发完了，别让连接继续占 fd」，但实现里没有判断「是否已经有一端结束」，于是**任何**安静 5 秒的连接都会被掐断：

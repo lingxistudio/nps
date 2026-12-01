@@ -26,6 +26,7 @@ NPS is a lightweight, high-performance, powerful **intranet penetration** proxy 
 - The socks tunnel accepts SOCKS5, SOCKS4 and SOCKS4a on the same port.
 - Built-in Shadowsocks proxy (AEAD 2017, aes-128-gcm / aes-256-gcm), any standard SS client can connect.
 - Built-in VPN deployment planner: decides whether PPTP / L2TP / IPsec / IKEv2 / SSTP can ride a tunnel or must terminate at the edge, and generates the accel-pppd / strongSwan config.
+- A `VPN services` page in the admin UI renders that plan: pick a protocol, fill in the pool and accounts, get the tunnel list, config files and client settings; tunnel-capable protocols link straight to a pre-filled tunnel form.
 
 **Didn't find the feature you want? It doesn't matter, click [Enter the document](https://ehang-io.github.io/nps/) to find it!**
 

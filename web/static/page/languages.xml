@@ -1087,4 +1087,148 @@
 		<zh-CN>开启后隧道端口只接受 TLS 连接，证书取 nps.conf 的 bridge_cert_file / bridge_key_file，未配置则用内建自签证书</zh-CN>
 		<en-US>When enabled the port only accepts TLS. The certificate comes from bridge_cert_file / bridge_key_file, otherwise a built-in self-signed one is used</en-US>
 	</lang>
+	<lang id="word-vpn">
+		<zh-CN>VPN 服务</zh-CN>
+		<en-US>VPN services</en-US>
+	</lang>
+	<lang id="word-vpnprotocols">
+		<zh-CN>协议与承载能力</zh-CN>
+		<en-US>Protocols &amp; transport</en-US>
+	</lang>
+	<lang id="word-vpnprotocol">
+		<zh-CN>协议</zh-CN>
+		<en-US>Protocol</en-US>
+	</lang>
+	<lang id="word-vpntransport">
+		<zh-CN>承载方式</zh-CN>
+		<en-US>Transport</en-US>
+	</lang>
+	<lang id="word-vpnports">
+		<zh-CN>需放行的端口</zh-CN>
+		<en-US>Ports to open</en-US>
+	</lang>
+	<lang id="word-vpncapable">
+		<zh-CN>可走隧道</zh-CN>
+		<en-US>via tunnel</en-US>
+	</lang>
+	<lang id="word-vpnedge">
+		<zh-CN>仅边界机终结</zh-CN>
+		<en-US>edge server only</en-US>
+	</lang>
+	<lang id="word-vpnplan">
+		<zh-CN>生成部署计划</zh-CN>
+		<en-US>Build a deployment plan</en-US>
+	</lang>
+	<lang id="word-vpnresult">
+		<zh-CN>部署计划</zh-CN>
+		<en-US>Deployment plan</en-US>
+	</lang>
+	<lang id="word-vpntunnels">
+		<zh-CN>需要在 nps 上创建的隧道</zh-CN>
+		<en-US>Tunnels to create on nps</en-US>
+	</lang>
+	<lang id="word-vpncreate">
+		<zh-CN>新建隧道</zh-CN>
+		<en-US>Create tunnel</en-US>
+	</lang>
+	<lang id="word-vpnfiles">
+		<zh-CN>配置文件</zh-CN>
+		<en-US>Config files</en-US>
+	</lang>
+	<lang id="word-vpnsteps">
+		<zh-CN>操作步骤</zh-CN>
+		<en-US>Steps</en-US>
+	</lang>
+	<lang id="word-vpnwarnings">
+		<zh-CN>注意</zh-CN>
+		<en-US>Notes</en-US>
+	</lang>
+	<lang id="word-vpnclient">
+		<zh-CN>客户端填写参数</zh-CN>
+		<en-US>Client settings</en-US>
+	</lang>
+	<lang id="word-vpnclientkind">
+		<zh-CN>连接类型</zh-CN>
+		<en-US>Connection type</en-US>
+	</lang>
+	<lang id="word-vpnclientaddr">
+		<zh-CN>服务器地址</zh-CN>
+		<en-US>Server address</en-US>
+	</lang>
+	<lang id="word-vpnclientusers">
+		<zh-CN>可用账号</zh-CN>
+		<en-US>Accounts</en-US>
+	</lang>
+	<lang id="word-publichost">
+		<zh-CN>客户端连接地址</zh-CN>
+		<en-US>Public address</en-US>
+	</lang>
+	<lang id="word-vpntarget">
+		<zh-CN>内网 VPN 服务端地址</zh-CN>
+		<en-US>Internal VPN server</en-US>
+	</lang>
+	<lang id="word-vpnpool">
+		<zh-CN>客户端地址池</zh-CN>
+		<en-US>Client address pool</en-US>
+	</lang>
+	<lang id="word-dns">
+		<zh-CN>下发的 DNS</zh-CN>
+		<en-US>DNS pushed to clients</en-US>
+	</lang>
+	<lang id="word-certcn">
+		<zh-CN>证书 CN / SAN</zh-CN>
+		<en-US>Certificate CN / SAN</en-US>
+	</lang>
+	<lang id="word-psk">
+		<zh-CN>IPsec 预共享密钥</zh-CN>
+		<en-US>IPsec PSK</en-US>
+	</lang>
+	<lang id="word-vpnusers">
+		<zh-CN>VPN 账号</zh-CN>
+		<en-US>VPN accounts</en-US>
+	</lang>
+	<lang id="word-generateplan">
+		<zh-CN>生成部署计划</zh-CN>
+		<en-US>Generate plan</en-US>
+	</lang>
+	<lang id="info-vpnintro">
+		<zh-CN>nps 不实现 VPN 协议栈，这里做两件事：判定协议能不能被隧道承载、生成服务端配置与操作步骤。数据面是 TCP/UDP 的协议（SSTP / IKEv2 / L2TP）按隧道清单建好端口即可透传；PPTP 的 GRE 与原生 IPsec 的 ESP 不是 TCP/UDP，只能在有公网地址的边界机上终结。所有结果只是文本，不落盘、不启进程。</zh-CN>
+		<en-US>nps does not implement VPN protocol stacks. This page decides whether a protocol can ride a tunnel and generates the server config plus steps. TCP/UDP based protocols (SSTP / IKEv2 / L2TP) work by mapping the listed ports; PPTP uses GRE and native IPsec uses ESP, neither is TCP/UDP, so they must terminate on an edge host with a public address. Everything here is text only: nothing is written to disk and no process is started.</en-US>
+	</lang>
+	<lang id="info-publichost">
+		<zh-CN>客户端要连的地址，也是证书里必须包含的名字；留空会写入占位值 vpn.example.com，落盘前必须替换</zh-CN>
+		<en-US>The address clients dial, and the name the certificate must contain. Leaving it empty fills in the placeholder vpn.example.com, replace it before use</en-US>
+	</lang>
+	<lang id="info-vpntarget">
+		<zh-CN>内网 VPN 服务端的 host:port，隧道清单的 target 就指向这里；留空会按协议默认端口填占位地址</zh-CN>
+		<en-US>host:port of the internal VPN server, used as the tunnel target. Empty falls back to a placeholder with the protocol default port</en-US>
+	</lang>
+	<lang id="info-vpnpool">
+		<zh-CN>分给客户端的网段，按 CIDR 写；网关取网段第一个地址，客户端从第二个地址开始分配</zh-CN>
+		<en-US>Address pool handed to clients in CIDR form. The first address is the gateway, clients start from the second one</en-US>
+	</lang>
+	<lang id="info-certcn">
+		<zh-CN>SSTP 与 IKEv2 用证书认证：这里填客户端实际连接的域名，必须与证书 SAN 一致，否则客户端直接断开</zh-CN>
+		<en-US>SSTP and IKEv2 use certificates: enter the domain clients actually dial. It must match the certificate SAN or clients drop the connection</en-US>
+	</lang>
+	<lang id="info-vpnpsk">
+		<zh-CN>IPsec（IKEv1）的预共享密钥，必填；IKEv2 用 EAP 用户名密码认证，不需要填</zh-CN>
+		<en-US>Pre-shared key for IPsec (IKEv1), required. IKEv2 authenticates with EAP username/password and does not need it</en-US>
+	</lang>
+	<lang id="info-vpnusers">
+		<zh-CN>一行一个账号，格式 用户名:密码。PPTP / L2TP / SSTP / IKEv2 至少要有一个账号</zh-CN>
+		<en-US>One account per line as username:password. PPTP / L2TP / SSTP / IKEv2 need at least one account</en-US>
+	</lang>
+	<lang id="info-vpntunnelok">
+		<zh-CN>该协议的数据面是 TCP/UDP，按下面的隧道清单建好端口即可由 nps 透传到内网服务端。</zh-CN>
+		<en-US>This protocol runs over TCP/UDP: create the tunnels below and nps forwards the ports to the internal server.</en-US>
+	</lang>
+	<lang id="info-vpnedgeonly">
+		<zh-CN>该协议的数据面不是 TCP/UDP（GRE / 原生 ESP），nps 隧道载不动，服务端必须部署在有公网地址的边界机上。</zh-CN>
+		<en-US>This protocol does not run over TCP/UDP (GRE or native ESP), so a tunnel cannot carry it. Deploy the server on an edge host with a public address.</en-US>
+	</lang>
+	<lang id="info-vpntunnelnone">
+		<zh-CN>没有隧道清单：该协议的报文无法被隧道承载，硬映射端口只会得到一个收不到包的端口。</zh-CN>
+		<en-US>No tunnel list: this protocol cannot ride a tunnel, mapping a port would only give you one that never receives packets.</en-US>
+	</lang>
 </content>
