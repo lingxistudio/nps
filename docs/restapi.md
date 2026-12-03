@@ -104,6 +104,7 @@ curl -u admin:123 http://127.0.0.1:8080/api/v1/tunnels
 | DELETE | `/api/v1/vpn/accounts/{id}` | 删除 VPN 账号 |
 | GET | `/api/v1/vpn/sessions` | 在线客户端与流量 |
 | POST | `/api/v1/vpn/sessions` | 边界机上报会话（记账脚本调用） |
+| GET | `/api/v1/ai/status` | AI 反代状态：监听地址、上游、统计、最近请求 |
 
 列表接口统一返回：
 

@@ -1407,4 +1407,128 @@
 		<zh-CN>左侧填好参数后点「生成部署计划」，隧道清单、配置文件与操作步骤会显示在这里。</zh-CN>
 		<en-US>Fill in the parameters and press "Generate plan"; tunnels, config files and steps will appear here.</en-US>
 	</lang>
+	<lang id="word-ai">
+		<zh-CN>AI 反代</zh-CN>
+		<en-US>AI proxy</en-US>
+	</lang>
+	<lang id="word-aiproxy">
+		<zh-CN>AI 反向代理（OpenAI 接口 / Gemini 上游）</zh-CN>
+		<en-US>AI reverse proxy (OpenAI API on a Gemini upstream)</en-US>
+	</lang>
+	<lang id="word-airunning">
+		<zh-CN>运行中</zh-CN>
+		<en-US>running</en-US>
+	</lang>
+	<lang id="word-aidisabled">
+		<zh-CN>未启用</zh-CN>
+		<en-US>disabled</en-US>
+	</lang>
+	<lang id="word-aibaseurl">
+		<zh-CN>OpenAI base_url</zh-CN>
+		<en-US>OpenAI base_url</en-US>
+	</lang>
+	<lang id="word-aiupstream">
+		<zh-CN>上游 Gemini 地址</zh-CN>
+		<en-US>Gemini upstream</en-US>
+	</lang>
+	<lang id="word-aimodel">
+		<zh-CN>模型</zh-CN>
+		<en-US>Model</en-US>
+	</lang>
+	<lang id="word-aiauth">
+		<zh-CN>访问控制</zh-CN>
+		<en-US>Access control</en-US>
+	</lang>
+	<lang id="word-aitokenon">
+		<zh-CN>需要令牌</zh-CN>
+		<en-US>token required</en-US>
+	</lang>
+	<lang id="word-aitokenoff">
+		<zh-CN>未设令牌</zh-CN>
+		<en-US>no token</en-US>
+	</lang>
+	<lang id="word-aikeyset">
+		<zh-CN>上游 key 已配</zh-CN>
+		<en-US>upstream key set</en-US>
+	</lang>
+	<lang id="word-aikeymissing">
+		<zh-CN>上游 key 未配</zh-CN>
+		<en-US>upstream key missing</en-US>
+	</lang>
+	<lang id="word-aidisabledtitle">
+		<zh-CN>这个功能还没开启</zh-CN>
+		<en-US>This feature is not enabled yet</en-US>
+	</lang>
+	<lang id="info-aidisabled">
+		<zh-CN>在 nps.conf 里填上下面几项后重启 nps 即可。端口是独立监听的，不会占用后台端口；填了端口但绑不上时只打日志，nps 照常运行。</zh-CN>
+		<en-US>Add the lines below to nps.conf and restart nps. The proxy listens on its own port, so the admin port is untouched; if the port cannot be bound only a log line is printed and nps keeps running.</en-US>
+	</lang>
+	<lang id="info-aiproxyintro">
+		<zh-CN>同一个端口上有两组入口：/v1/chat/completions 与 /v1/models 是 OpenAI 格式，内部翻译成 Gemini 的 generateContent；/v1beta/* 原样转发给上游，给官方 SDK 用。模型名支持 gpt-* 与 claude-* 别名，可在 ai_proxy_model_map 里改。</zh-CN>
+		<en-US>Two entries share one port: /v1/chat/completions and /v1/models speak OpenAI and are translated to Gemini generateContent, while /v1beta/* is relayed verbatim for the official SDK. Model names accept gpt-* and claude-* aliases; override them with ai_proxy_model_map.</en-US>
+	</lang>
+	<lang id="word-aitotal">
+		<zh-CN>请求总数</zh-CN>
+		<en-US>Requests</en-US>
+	</lang>
+	<lang id="word-aifailed">
+		<zh-CN>失败</zh-CN>
+		<en-US>Failed</en-US>
+	</lang>
+	<lang id="word-aiactive">
+		<zh-CN>进行中</zh-CN>
+		<en-US>In flight</en-US>
+	</lang>
+	<lang id="word-aitokens">
+		<zh-CN>输入 / 输出 tokens</zh-CN>
+		<en-US>prompt / completion tokens</en-US>
+	</lang>
+	<lang id="word-airequests">
+		<zh-CN>最近请求</zh-CN>
+		<en-US>Recent requests</en-US>
+	</lang>
+	<lang id="word-aitime">
+		<zh-CN>时间</zh-CN>
+		<en-US>Time</en-US>
+	</lang>
+	<lang id="word-aiclient">
+		<zh-CN>来源</zh-CN>
+		<en-US>Client</en-US>
+	</lang>
+	<lang id="word-aiendpoint">
+		<zh-CN>接口</zh-CN>
+		<en-US>Endpoint</en-US>
+	</lang>
+	<lang id="word-aistatus">
+		<zh-CN>状态</zh-CN>
+		<en-US>Status</en-US>
+	</lang>
+	<lang id="word-aiduration">
+		<zh-CN>耗时</zh-CN>
+		<en-US>Duration</en-US>
+	</lang>
+	<lang id="word-ainorequest">
+		<zh-CN>还没有请求。客户端按右侧的 base_url 与令牌调用后，这里会实时显示。</zh-CN>
+		<en-US>No requests yet. Once a client calls the base_url on the right, records show up here.</en-US>
+	</lang>
+	<lang id="word-aiclientconfig">
+		<zh-CN>客户端接入</zh-CN>
+		<en-US>Client setup</en-US>
+	</lang>
+	<lang id="word-aiapikey">
+		<zh-CN>API Key（令牌）</zh-CN>
+		<en-US>API key (token)</en-US>
+	</lang>
+	<lang id="word-aiexample">
+		<zh-CN>调用示例</zh-CN>
+		<en-US>Examples</en-US>
+	</lang>
+	<lang id="word-ainative">
+		<zh-CN>Gemini 原生接口</zh-CN>
+		<en-US>Native Gemini endpoint</en-US>
+	</lang>
+	<lang id="info-ainative">
+		<zh-CN>不想经过格式转换时，直接把官方 SDK 的 endpoint 指向下面这个地址，鉴权方式与本页其它入口一致。</zh-CN>
+		<en-US>To skip the format translation, point the official SDK at the URL below; it uses the same authentication as the other entries.</en-US>
+	</lang>
 </content>

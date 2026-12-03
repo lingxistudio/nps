@@ -105,6 +105,10 @@
                     <a href="{{.web_base_url}}/vpn/index"><i class="fa fa-shield-alt fa-lg"></i>
                     <span class="nav-label" langtag="word-vpn"></span></a>
                 </li>
+                <li class="{{if eq "ai" .menu}}active{{end}}">
+                    <a href="{{.web_base_url}}/ai/index"><i class="fa fa-robot fa-lg"></i>
+                    <span class="nav-label" langtag="word-ai"></span></a>
+                </li>
                 {{end}}
                 <li class="ly-nav-group"><span class="ly-nav-title" langtag="word-group-support"></span></li>
                 {{if eq true .isAdmin}}

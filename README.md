@@ -231,6 +231,40 @@ The generated config is already tuned for "leave it running":
 - **Fixed in 0.30.0**: any connection that went quiet for 5 seconds used to be torn down by the client-side tail logic — idle SSH/RDP/database sessions and UDP tunnel mappings alike. Now the idle cleanup only kicks in after one direction has actually ended, so silence no longer means disconnect.
 - The plan's `steps` include a `logrotate` config: `/var/log/accel-ppp` fills the disk if it is never rotated.
 
+### AI reverse proxy (OpenAI API, Gemini upstream)
+
+The admin page "AI proxy" wraps Gemini behind an OpenAI compatible endpoint, so clients such as Cursor, Cherry Studio, Continue or a plain openai SDK only need a new `base_url`.
+
+```ini
+# nps.conf -- leaving ai_proxy_port empty keeps it off
+ai_proxy_port=8081
+ai_proxy_upstream=https://generativelanguage.googleapis.com
+ai_proxy_key=AIza...                       # Gemini API key
+ai_proxy_token=sk-nps-xxxx                 # clients send it as Authorization: Bearer
+ai_proxy_allow_ip=127.0.0.1,192.168.0.0/16 # source whitelist
+ai_proxy_model=gemini-2.5-flash            # fallback for unknown model names
+```
+
+One port serves two kinds of entry:
+
+- `/v1/chat/completions`, `/v1/models`: OpenAI format, translated into Gemini `generateContent`. Supports `stream`, `tools` (function calling), image data URLs and `temperature` / `top_p` / `max_tokens` / `stop`.
+- `/v1beta/*`: relayed verbatim to the upstream, for the official Gemini SDK; nps only injects the key.
+
+```bash
+curl http://nps-host:8081/v1/chat/completions \
+  -H "Authorization: Bearer sk-nps-xxxx" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":true}'
+```
+
+Notes:
+
+- **Model aliases**: hard coded names like `gpt-4o`, `gpt-4`, `claude-3-5-sonnet` map to `gemini-2.5-flash` / `gemini-2.5-pro`; override them with `ai_proxy_model_map`, while `gemini-*` is passed through untouched.
+- **Auth**: `ai_proxy_token` and the upstream key share the `Authorization` header, so when both are used the key must live in `nps.conf`. A token without a key is rejected at startup.
+- **Source limit**: `ai_proxy_allow_ip` accepts single ips, CIDR and prefix wildcards. Leaving both empty lets anyone spend your quota.
+- **Admin page**: listen address, upstream, whether a token is set, total / failed / in flight requests and token usage, plus per request client ip, model, status and duration (refreshed every 5 s).
+- **Port conflicts**: a port that cannot be bound only logs one line; the rest of nps keeps running. Without `ai_proxy_port` nothing is started at all.
+
 ### Configuration
 - After the client connects, configure the corresponding penetration service in the web.
 - For more advanced usage, see [Complete Documentation](https://ehang-io.github.io/nps/)

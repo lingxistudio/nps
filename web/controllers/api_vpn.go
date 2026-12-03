@@ -227,4 +227,3 @@ func parseSessionReports(body []byte) ([]vpn.SessionReport, error) {
 	}
 	return nil, errors.New("invalid json body: want an object or an array")
 }
-

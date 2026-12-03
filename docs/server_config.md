@@ -23,3 +23,16 @@ p2p_port|p2p模式开启的udp端口
 pprof_ip|debug pprof 服务端ip
 pprof_port|debug pprof 端口
 disconnect_timeout|客户端连接超时，单位 5s，默认值 60，即 300s = 5mins
+api_key|REST API（`/api/v1`）的调用密钥，留空表示关闭（除 `/api/v1/health` 外全部 503）
+api_allow_ip|允许调用 REST API 的来源，逗号分隔，支持 CIDR 与前缀通配，留空表示不限制
+api_rate_limit|每个来源每分钟的请求上限，忽略为 300，0 表示不限
+api_read_only|true 表示 API 只读，写操作返回 403 read_only
+ai_proxy_port|AI 反代监听端口（OpenAI 接口 / Gemini 上游），留空不启用；只填端口号等同 `0.0.0.0:<端口>`
+ai_proxy_upstream|AI 反代的上游根地址，默认 `https://generativelanguage.googleapis.com`，`/v1beta` 由 nps 拼接
+ai_proxy_key|上游 Gemini API Key；留空时由客户端在 `x-goog-api-key` 头里自带
+ai_proxy_token|访问 AI 反代所需令牌，客户端用 `Authorization: Bearer` 出示；与上游 key 共用该头，因此只配令牌不配 key 会在启动时被拒绝
+ai_proxy_allow_ip|AI 反代的来源白名单，逗号分隔，支持 CIDR 与前缀通配；留空且不配令牌等于任何人可用
+ai_proxy_model|请求里的模型名认不出时使用的默认模型，默认 `gemini-2.5-flash`
+ai_proxy_model_map|客户端模型名到 Gemini 模型名的映射，如 `gpt-4o=gemini-2.5-pro`，逗号分隔
+ai_proxy_timeout|非流式请求的整体超时（秒），流式不设总超时
+ai_proxy_max_body|请求体上限（KB），默认 4096

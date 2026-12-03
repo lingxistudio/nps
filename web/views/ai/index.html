@@ -1,0 +1,230 @@
+<div class="wrapper wrapper-content animated fadeInRight">
+    <div class="row">
+        <div class="col-lg-12">
+            <div class="ibox float-e-margins">
+                <div class="ibox-title">
+                    <h5><i class="fa fa-robot"></i> <span langtag="word-aiproxy"></span></h5>
+                    <div class="ibox-tools">
+                        {{if .ai_enabled}}
+                        <span class="label label-primary" langtag="word-airunning"></span>
+                        {{else}}
+                        <span class="label label-default" langtag="word-aidisabled"></span>
+                        {{end}}
+                    </div>
+                </div>
+                <div class="ibox-content">
+                    <div class="row">
+                        <div class="col-md-4">
+                            <small class="text-muted" langtag="word-aibaseurl"></small>
+                            <div><code>{{.ai_base_url}}</code></div>
+                        </div>
+                        <div class="col-md-3">
+                            <small class="text-muted" langtag="word-aiupstream"></small>
+                            <div class="text-muted" style="word-break:break-all">{{.ai_upstream}}</div>
+                        </div>
+                        <div class="col-md-2">
+                            <small class="text-muted" langtag="word-aimodel"></small>
+                            <div><code>{{.ai_default_model}}</code></div>
+                        </div>
+                        <div class="col-md-3">
+                            <small class="text-muted" langtag="word-aiauth"></small>
+                            <div class="small">
+                                {{if .ai_has_token}}<span class="label label-success" langtag="word-aitokenon"></span>
+                                {{else}}<span class="label label-warning" langtag="word-aitokenoff"></span>{{end}}
+                                {{if .ai_has_key}}<span class="label label-info" langtag="word-aikeyset"></span>
+                                {{else}}<span class="label label-warning" langtag="word-aikeymissing"></span>{{end}}
+                            </div>
+                        </div>
+                    </div>
+                    {{if not .ai_enabled}}
+                    <div class="alert alert-warning m-t-md m-b-none">
+                        <p><strong langtag="word-aidisabledtitle"></strong></p>
+                        <p langtag="info-aidisabled"></p>
+                        <pre class="m-b-none">ai_proxy_port=8081
+ai_proxy_key=&lt;Gemini API Key&gt;
+ai_proxy_token=&lt;token for clients&gt;
+ai_proxy_allow_ip=127.0.0.1,192.168.0.0/16</pre>
+                    </div>
+                    {{else}}
+                    <p class="small text-muted m-t-md m-b-none" langtag="info-aiproxyintro"></p>
+                    {{end}}
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row">
+        <div class="col-lg-3">
+            <div class="ibox float-e-margins ly-kpi-card ly-tone-success">
+                <div class="ly-kpi">
+                    <div class="ly-kpi-text">
+                        <h2 id="ai-total">{{.ai_total}}</h2>
+                        <small langtag="word-aitotal"></small>
+                    </div>
+                    <div class="ly-kpi-icon ly-tone-success"><i class="fa fa-paper-plane"></i></div>
+                </div>
+            </div>
+        </div>
+        <div class="col-lg-3">
+            <div class="ibox float-e-margins ly-kpi-card ly-tone-warning">
+                <div class="ly-kpi">
+                    <div class="ly-kpi-text">
+                        <h2 id="ai-failed">{{.ai_failed}}</h2>
+                        <small langtag="word-aifailed"></small>
+                    </div>
+                    <div class="ly-kpi-icon ly-tone-warning"><i class="fa fa-exclamation-triangle"></i></div>
+                </div>
+            </div>
+        </div>
+        <div class="col-lg-3">
+            <div class="ibox float-e-margins ly-kpi-card">
+                <div class="ly-kpi">
+                    <div class="ly-kpi-text">
+                        <h2 id="ai-active">{{.ai_active}}</h2>
+                        <small langtag="word-aiactive"></small>
+                    </div>
+                    <div class="ly-kpi-icon"><i class="fa fa-bolt"></i></div>
+                </div>
+            </div>
+        </div>
+        <div class="col-lg-3">
+            <div class="ibox float-e-margins ly-kpi-card ly-tone-info">
+                <div class="ly-kpi">
+                    <div class="ly-kpi-text">
+                        <h2><span id="ai-prompt">{{.ai_prompt_tokens}}</span> <small class="text-muted">/</small> <span id="ai-completion">{{.ai_completion_tokens}}</span></h2>
+                        <small langtag="word-aitokens"></small>
+                    </div>
+                    <div class="ly-kpi-icon ly-tone-info"><i class="fa fa-coins"></i></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row">
+        <div class="col-lg-8">
+            <div class="ibox float-e-margins">
+                <div class="ibox-title">
+                    <h5 langtag="word-airequests"></h5>
+                    <div class="ibox-tools"><small class="text-muted" id="ai-uptime">{{.ai_uptime}}</small></div>
+                </div>
+                <div class="ibox-content no-padding">
+                    <table class="table table-striped m-b-none">
+                        <thead>
+                        <tr>
+                            <th langtag="word-aitime"></th>
+                            <th langtag="word-aiclient"></th>
+                            <th langtag="word-aiendpoint"></th>
+                            <th langtag="word-aimodel"></th>
+                            <th langtag="word-aistatus"></th>
+                            <th langtag="word-aiduration"></th>
+                            <th langtag="word-aitokens"></th>
+                        </tr>
+                        </thead>
+                        <tbody id="ai-rows">
+                        {{range .requests}}
+                        <tr>
+                            <td>{{.Time}}</td>
+                            <td>{{.Client}}</td>
+                            <td>
+                                {{if .Stream}}<i class="fa fa-stream text-muted" title="stream"></i>{{end}}
+                                <code>{{.Endpoint}}</code>
+                            </td>
+                            <td class="text-muted small">{{.Model}}</td>
+                            <td>
+                                {{if .Ok}}<span class="label label-success">{{.Status}}</span>
+                                {{else}}<span class="label label-danger">{{.Status}}</span>{{end}}
+                            </td>
+                            <td class="text-muted">{{.Duration}}</td>
+                            <td class="text-muted">{{.Prompt}} / {{.Completion}}</td>
+                        </tr>
+                        {{else}}
+                        <tr><td colspan="7" class="text-center text-muted" langtag="word-ainorequest"></td></tr>
+                        {{end}}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+        <div class="col-lg-4">
+            <div class="ibox float-e-margins">
+                <div class="ibox-title">
+                    <h5 langtag="word-aiclientconfig"></h5>
+                </div>
+                <div class="ibox-content">
+                    <p class="small m-b-xs"><strong langtag="word-aibaseurl"></strong></p>
+                    <pre class="m-b-sm">{{.ai_base_url}}</pre>
+                    <p class="small m-b-xs"><strong langtag="word-aiapikey"></strong></p>
+                    <pre class="m-b-sm">{{if .ai_has_token}}&lt;ai_proxy_token&gt;{{else}}&lt;token not required&gt;{{end}}</pre>
+                    <div class="hr-line-dashed"></div>
+                    <p class="small m-b-xs"><strong langtag="word-aiexample"></strong></p>
+                    <pre class="m-b-none">curl {{.ai_base_url}}/chat/completions \
+  -H "Authorization: Bearer &lt;token&gt;" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gpt-4o","messages":[
+        {"role":"user","content":"hi"}]}'
+
+# python (openai sdk)
+client = OpenAI(base_url="{{.ai_base_url}}",
+                api_key="&lt;token&gt;")</pre>
+                </div>
+            </div>
+            <div class="ibox float-e-margins">
+                <div class="ibox-title">
+                    <h5 langtag="word-ainative"></h5>
+                </div>
+                <div class="ibox-content">
+                    <p class="small text-muted m-b-none" langtag="info-ainative"></p>
+                    <pre class="m-t-sm m-b-none">curl {{.ai_native_url}}/models/{{.ai_default_model}}:generateContent \
+  -H "Authorization: Bearer &lt;token&gt;" \
+  -H "Content-Type: application/json" \
+  -d '{"contents":[{"role":"user",
+        "parts":[{"text":"hi"}]}]}'</pre>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script type="text/javascript">
+    $(function () {
+        var base = '{{.web_base_url}}';
+        function rows(list) {
+            if (!list || !list.length) {
+                return '';
+            }
+            var html = '';
+            $.each(list, function (i, r) {
+                // 服务端 JSON 用的是 json tag（snake_case），不是 Go 字段名
+                var badge = r.ok
+                    ? '<span class="label label-success">' + r.status + '</span>'
+                    : '<span class="label label-danger">' + r.status + '</span>';
+                var stream = r.stream ? '<i class="fa fa-stream text-muted" title="stream"></i> ' : '';
+                html += '<tr><td>' + r.time + '</td><td>' + r.client + '</td><td>' + stream +
+                    '<code>' + r.endpoint + '</code></td><td class="text-muted small">' + r.model +
+                    '</td><td>' + badge + '</td><td class="text-muted">' + r.duration +
+                    '</td><td class="text-muted">' + r.prompt_tokens + ' / ' + r.completion_tokens + '</td></tr>';
+            });
+            return html;
+        }
+        function poll() {
+            $.get(base + '/ai/status', function (data) {
+                if (!data || !data.ok) {
+                    return;
+                }
+                $('#ai-total').text(data.total);
+                $('#ai-failed').text(data.failed);
+                $('#ai-active').text(data.active);
+                $('#ai-prompt').text(data.prompt_tokens);
+                $('#ai-completion').text(data.completion_tokens);
+                $('#ai-uptime').text(data.uptime);
+                var html = rows(data.requests);
+                if (html) {
+                    $('#ai-rows').html(html);
+                }
+            });
+        }
+        if ({{.ai_enabled}}) {
+            setInterval(poll, 5000);
+        }
+    });
+</script>

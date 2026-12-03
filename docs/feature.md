@@ -677,6 +677,69 @@ GET /static/page/languages.xml  -> Cache-Control: no-cache
 /vpn/index、/vpn/clients        -> 中英文均无 Missing
 ```
 
+## AI 反向代理：OpenAI 接口 + Gemini 上游（0.33.0）
+
+nps 现在可以把 Gemini 包装成 OpenAI 兼容接口，客户端只改 `base_url` 就能接入
+（Cursor、Cherry Studio、Continue、脚本里的 openai SDK 都是这套协议）。
+
+配置（`nps.conf`，`ai_proxy_port` 留空即关闭）：
+
+```ini
+ai_proxy_port=8081
+ai_proxy_upstream=https://generativelanguage.googleapis.com
+ai_proxy_key=AIza...
+ai_proxy_token=sk-nps-xxxx
+ai_proxy_allow_ip=127.0.0.1,192.168.0.0/16
+ai_proxy_model=gemini-2.5-flash
+#ai_proxy_model_map=gpt-4o=gemini-2.5-pro
+```
+
+同一个端口两组入口：
+
+| 入口 | 用途 |
+| --- | --- |
+| `/v1/chat/completions` | OpenAI 对话接口，翻译成 Gemini `generateContent`，支持 `stream` 与 `tools` |
+| `/v1/models` | 模型列表，上游不可用时回退内置别名表 |
+| `/v1beta/*` | 原样反代到上游，给官方 Gemini SDK 用 |
+| `/healthz` | 存活检查，不需要鉴权 |
+
+实现要点：
+
+- `server/aiproxy/convert.go`：OpenAI ↔ Gemini 的双向翻译。`system` / `developer` 折进
+  `systemInstruction`；连续同角色的消息合并成一轮（Gemini 不接受同角色连续出现）；
+  `tool` 消息只有 `tool_call_id`，函数名从上一轮 `tool_calls` 里回查后填进 `functionResponse`；
+  函数的 JSON Schema 会剔掉 `$schema` / `additionalProperties` 这类 Gemini 不认的关键字。
+- `server/aiproxy/proxy.go`：流式把 Gemini 的 SSE 逐块改写成 OpenAI 的 `chat.completion.chunk`，
+  首块补 `role`、末块补 `finish_reason`、然后发 `data: [DONE]`；单块解析失败只丢这一块，
+  不终止整条流。响应头带 `X-Accel-Buffering: no`，避免 nginx 把流攒成一整块。
+- 模型名：`gemini-*` 原样透传，`provider/model` 形式取最后一段，`gpt-4o` / `claude-3-5-sonnet`
+  等内置别名映射到 Gemini，认不出的名字落到 `ai_proxy_model`（客户端把模型名写死在配置里，
+  直接返 404 反而没人改得动）。
+- 鉴权：`ai_proxy_token` 与上游 key 共用 `Authorization` 头，因此只配 token 不配 key 会在
+  启动时被拒绝并说明原因；`ai_proxy_allow_ip` 支持 IP / CIDR / 前缀通配，
+  两个都不配等于任何人都能白用上游 key。
+
+后台「AI 反代」页展示监听地址、上游、上游 key 是否配置、令牌是否开启，
+以及请求总数 / 失败 / 进行中 / 输入输出 token 和每条请求的来源 IP、接口、模型、
+状态、耗时（5 秒轮询）。`GET /api/v1/ai/status` 返回同一份数据。
+
+端口绑不上只打一行日志并跳过，nps 的 web 与隧道照常工作——这条规则和 0.29.1 修掉的
+域名代理端口冲突行为保持一致。
+
+### 0.33.1：`/v1beta/*` 漏掉的鉴权
+
+`handlePassthrough` 原本只在「没配 `ai_proxy_key` 或没配 `ai_proxy_token`」时才调用
+`authorize`，条件写反的直接后果是：**两者都配好之后，`/v1beta/*` 完全不校验令牌与来源**。
+拿着一个随便编的 `Authorization: Bearer WRONG` 请求
+`/v1beta/models/<model>:generateContent`，会拿到 `200` 以及上游的真实响应，代价记在这台
+服务器的 `ai_proxy_key` 上——等于把收费额度挂在公网上。
+
+修复：透传路径无条件走 `authorize`（来源白名单 + 常量时间令牌比对），与
+`/v1/chat/completions` 一致；同时给 `authorize` 补上 `?key=` 兜底，让「不配
+`ai_proxy_key`、由客户端自带 Gemini key」的模式在原生 SDK / curl 示例下也能用。
+`TestPassthroughRequiresAuth` 锁定 key 与 token 同时存在时的三种令牌场景与来源拒绝，
+`TestPassthroughQueryKey` 锁定 `?key=` 透传。
+
 
 
 

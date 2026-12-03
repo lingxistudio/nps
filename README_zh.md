@@ -318,6 +318,40 @@ PPTP 客户端在 NAT 后面时 GRE 大概率被丢弃，多客户端尤其明�
 - **0.30.0 修掉的一个老问题**：此前任何安静 5 秒的连接都会被客户端侧收尾逻辑掐断（包括 SSH、RDP、数据库这类空闲长连接，以及 UDP 隧道映射）。现在只有「一个方向已经结束」时才按空闲收尾，安静不再等于断开。
 - 计划里的 `steps` 会带上 `logrotate` 配置：`/var/log/accel-ppp` 长期不轮转会写满磁盘。
 
+### AI 反向代理（OpenAI 接口 + Gemini 上游）
+
+后台「AI 反代」页可以把 Gemini 包装成 OpenAI 兼容接口，客户端（Cursor、Cherry Studio、Continue、脚本里的 openai SDK）只要改 `base_url` 就能用，不用改代码。
+
+```ini
+# nps.conf —— 留空 ai_proxy_port 就是关闭
+ai_proxy_port=8081
+ai_proxy_upstream=https://generativelanguage.googleapis.com
+ai_proxy_key=AIza...                       # Gemini API Key
+ai_proxy_token=sk-nps-xxxx                 # 客户端用 Authorization: Bearer 出示
+ai_proxy_allow_ip=127.0.0.1,192.168.0.0/16 # 来源白名单
+ai_proxy_model=gemini-2.5-flash            # 认不出的模型名落到这里
+```
+
+同一个端口两种入口：
+
+- `/v1/chat/completions`、`/v1/models`：OpenAI 格式，内部翻译成 Gemini 的 `generateContent`，支持 `stream`、`tools`（函数调用）、图片 data URL、`temperature` / `top_p` / `max_tokens` / `stop`。
+- `/v1beta/*`：原样反代到上游，给官方 Gemini SDK 用，nps 只补 key。
+
+```bash
+curl http://nps-host:8081/v1/chat/completions \
+  -H "Authorization: Bearer sk-nps-xxxx" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gpt-4o","messages":[{"role":"user","content":"你好"}],"stream":true}'
+```
+
+几个要点：
+
+- **模型别名**：客户端写死的 `gpt-4o`、`gpt-4`、`claude-3-5-sonnet` 等内置映射到 `gemini-2.5-flash` / `gemini-2.5-pro`，可用 `ai_proxy_model_map=gpt-4o=gemini-2.5-pro` 覆盖；`gemini-*` 原样透传。
+- **鉴权**：`ai_proxy_token` 与上游 key 共用 `Authorization` 头，所以两者同时配置时上游 key 必须写在 `nps.conf` 里（只配 token 不配 key 会在启动时被拒绝）。
+- **来源限制**：`ai_proxy_allow_ip` 支持单个 IP / CIDR / 前缀通配；两个都没配时等于任何人都能白用你的 key。
+- **后台页**：显示监听地址、上游、是否有令牌、请求总数 / 失败 / 进行中 / token 用量，以及每条请求的来源 IP、模型、状态、耗时（5 秒刷新）。
+- **端口冲突**：绑不上端口只打一行日志，nps 其余功能照常；不配 `ai_proxy_port` 时完全不启动。
+
 ### 配置
 - 客户端连接后，在web中配置对应穿透服务即可
 - 更多高级用法见[完整文档](https://ehang-io.github.io/nps/)

@@ -3,6 +3,7 @@ package routers
 import (
 	"strings"
 
+	"ehang.io/nps/server/aiproxy"
 	"ehang.io/nps/web/controllers"
 	"github.com/astaxie/beego"
 	"github.com/astaxie/beego/context"
@@ -46,6 +47,7 @@ func Init() {
 			beego.NSAutoRouter(&controllers.AuthController{}),
 			beego.NSAutoRouter(&controllers.SettingController{}),
 			beego.NSAutoRouter(&controllers.VpnController{}),
+			beego.NSAutoRouter(&controllers.AiController{}),
 		)
 		for _, route := range vpnAccountWrites {
 			ns.Router(route[0], &controllers.VpnController{}, "post:"+route[1])
@@ -62,7 +64,11 @@ func Init() {
 		for _, route := range vpnAccountWrites {
 			beego.Router(route[0], &controllers.VpnController{}, "post:"+route[1])
 		}
+		beego.AutoRouter(&controllers.AiController{})
 	}
+	// AI 反代起在独立端口，挂在 web 端口之外；未配置 ai_proxy_port 时什么都不做。
+	// 端口被占用只打日志，不影响后台与隧道。
+	aiproxy.StartFromConfig()
 }
 
 // apiNamespace 注册 /api/v1 下的全部路由。
@@ -90,5 +96,7 @@ func apiNamespace(prefix string) *beego.Namespace {
 		beego.NSRouter("/vpn/accounts/:id", &controllers.ApiController{}, "patch:UpdateVpnAccount;put:UpdateVpnAccount;delete:DeleteVpnAccount"),
 
 		beego.NSRouter("/vpn/sessions", &controllers.ApiController{}, "get:VpnSessions;post:VpnSessionReport"),
+
+		beego.NSRouter("/ai/status", &controllers.ApiController{}, "get:AiStatus"),
 	)
 }
