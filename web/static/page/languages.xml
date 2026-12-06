@@ -1512,8 +1512,8 @@
 		<en-US>These switches make nps listen on the public port itself and forward the traffic to the VPN daemon on this host (or the address you type). No npc and no tunnel involved: once enabled, clients dial this server's public address directly.</en-US>
 	</lang>
 	<lang id="info-vpnservicetarget">
-		<zh-CN>格式 端口=目标，一行一个；端口不改就填 host:port 之前的默认值即可。目标端口故意错开公网端口（+10000），这样守护进程不必去抢 443。</zh-CN>
-		<en-US>One per line as port=target. The default target is offset by 10000 so the daemon does not compete for the public port. Change it here if your daemon listens elsewhere.</en-US>
+		<zh-CN>左边一行一个公网端口，右边填它要转发到的本机地址。默认目标端口是公网端口 +10000，这样守护进程不必去抢 443；要改端口直接改左边的数字。</zh-CN>
+		<en-US>One public port per row on the left, the local address it forwards to on the right. The default target is offset by 10000 so the daemon does not compete for the public port; edit the number on the left to listen elsewhere.</en-US>
 	</lang>
 	<lang id="info-vpnserviceedge">
 		<zh-CN>数据面是 GRE / 原生 ESP，没有端口，用户态转发不了；请把 accel-pppd 或 strongSwan 直接装在公网边界机上。</zh-CN>

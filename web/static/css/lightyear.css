@@ -45,13 +45,20 @@ a:focus {
 #wrapper nav.navbar-static-side {
     background: linear-gradient(180deg, var(--ly-side) 0%, var(--ly-side-2) 100%);
     box-shadow: 2px 0 12px rgba(27, 42, 71, .12);
+    /* 固定在视口左列：页面变长时侧栏不跟着滚走，左列也不会露出空白画布。
+       侧栏退出 flex 流后，正文改由 #page-wrapper 的左边距让出同一列宽。 */
+    position: fixed;
+    top: 0;
+    left: 0;
     height: 100vh;
     overflow: hidden;
 }
 
+/* 侧栏不占位了，正文左边距在文件末尾的「侧栏收起态适配」里按展开 / 收起 / 窄屏统一给出 */
+
 #wrapper nav.navbar-static-side .sidebar-collapse {
     height: 100vh;
-    padding-bottom: 16px;
+    padding-bottom: 8px;
     overflow-x: hidden;
     overflow-y: auto;
     scrollbar-width: thin;
@@ -59,12 +66,12 @@ a:focus {
 }
 
 #wrapper nav.navbar-static-side .sidebar-collapse::-webkit-scrollbar {
-    width: 6px;
+    width: 8px;
 }
 
 #wrapper nav.navbar-static-side .sidebar-collapse::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, .18);
-    border-radius: 3px;
+    background: rgba(255, 255, 255, .3);
+    border-radius: 4px;
 }
 
 #wrapper nav.navbar-static-side .sidebar-collapse::-webkit-scrollbar-track {
@@ -72,7 +79,7 @@ a:focus {
 }
 
 #wrapper nav.navbar-static-side .nav-header {
-    padding: 22px 18px 14px;
+    padding: 14px 16px 10px;
     background: transparent;
     border-bottom: 1px solid rgba(255, 255, 255, .07);
 }
@@ -102,8 +109,8 @@ a:focus {
 
 #wrapper .nav.metismenu > li > a {
     position: relative;
-    margin: 2px 10px;
-    padding: 10px 14px;
+    margin: 1px 10px;
+    padding: 7px 14px;
     border-radius: var(--ly-radius);
     color: #b9c5db;
     font-size: 13px;
@@ -141,12 +148,12 @@ a:focus {
 
 /* 分组标题（穿透管理 / 客户端 …） */
 #wrapper .nav.metismenu > li.ly-nav-group {
-    margin-top: 16px;
+    margin-top: 8px;
 }
 
 #wrapper .nav.metismenu > li.ly-nav-group > span.ly-nav-title {
     display: block;
-    padding: 0 24px 6px;
+    padding: 0 24px 4px;
     color: #6b7c9c;
     font-size: 10px;
     letter-spacing: .14em;
@@ -154,8 +161,8 @@ a:focus {
 }
 
 #wrapper .nav.metismenu > li.ly-nav-foot {
-    margin: 20px 14px 0;
-    padding: 12px 10px 0;
+    margin: 12px 14px 0;
+    padding: 10px 10px 0;
     border-top: 1px solid rgba(255, 255, 255, .08);
     color: #7b8caa;
     font-size: 11px;
@@ -755,8 +762,19 @@ body.ly-login-body {
 
 /* ---------------- 侧栏收起态适配 ---------------- */
 
+/* 侧栏是 fixed 的，正文用左边距让出同一列宽；收起时换成 70px */
+#page-wrapper {
+    margin-left: 220px;
+    width: calc(100% - 220px);
+}
+
+body.mini-navbar #page-wrapper {
+    margin-left: 70px;
+    width: calc(100% - 70px);
+}
+
 body.mini-navbar #wrapper .nav.metismenu > li > a {
-    margin: 2px 6px;
+    margin: 1px 6px;
     padding: 12px 0;
     text-align: center;
 }
@@ -770,8 +788,48 @@ body.mini-navbar #wrapper .nav.metismenu > li.ly-nav-foot {
     display: none;
 }
 
+/* 窄屏（<768）侧栏收成抽屉：默认整体移出视口，点汉堡滑出来盖住正文，
+   正文始终铺满整宽，不再为 70px 图标栏留出无法点击的空列 */
+body.body-small #wrapper nav.navbar-static-side {
+    width: 220px;
+    transform: translateX(-220px);
+    transition: transform .22s ease;
+}
+
+body.body-small.mini-navbar #wrapper nav.navbar-static-side {
+    transform: translateX(0);
+    box-shadow: 6px 0 24px rgba(27, 42, 71, .3);
+}
+
 body.body-small #page-wrapper {
-    margin: 0 0 0 70px;
+    margin-left: 0;
+    width: 100%;
+}
+
+/* 抽屉展开后把文字还原：style.css 的 mini-navbar 规则会隐藏所有 span */
+body.body-small.mini-navbar #wrapper .nav.metismenu > li > a {
+    padding: 10px 14px;
+    text-align: left;
+}
+
+body.body-small.mini-navbar #wrapper .nav.metismenu > li > a i {
+    margin-right: 8px;
+}
+
+body.body-small.mini-navbar #wrapper .nav.metismenu > li.ly-nav-group > span.ly-nav-title,
+body.body-small.mini-navbar #wrapper .nav.metismenu > li.ly-nav-foot,
+body.body-small.mini-navbar #wrapper .nav.metismenu > li > a span,
+body.body-small.mini-navbar #wrapper .nav-header .profile-element {
+    display: inline;
+}
+
+body.body-small.mini-navbar #wrapper .nav.metismenu > li.ly-nav-group > span.ly-nav-title,
+body.body-small.mini-navbar #wrapper .nav-header .profile-element {
+    display: block;
+}
+
+body.body-small.mini-navbar #wrapper .logo-element {
+    display: none;
 }
 
 /* ---------------- 列表页工具条 ---------------- */

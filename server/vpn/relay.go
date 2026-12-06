@@ -180,14 +180,14 @@ func (m *relayManager) Start(protocol string, ports []RelayPort) error {
 			l.tcp, err = net.Listen("tcp", ":"+strconv.Itoa(p.Port))
 			if err != nil {
 				m.closeAll(started)
-				return fmt.Errorf("listen tcp/%d: %v", p.Port, err)
+				return fmt.Errorf("%s 的端口 %d 监听失败（%v）：这个端口可能已被其它程序占用，改成别的端口再试", protocol, p.Port, err)
 			}
 			go m.serveTCP(protocol, l)
 		case "udp":
 			l.udp, err = net.ListenUDP("udp", &net.UDPAddr{Port: p.Port})
 			if err != nil {
 				m.closeAll(started)
-				return fmt.Errorf("listen udp/%d: %v", p.Port, err)
+				return fmt.Errorf("%s 的端口 %d 监听失败（%v）：这个端口可能已被其它程序占用，改成别的端口再试", protocol, p.Port, err)
 			}
 			go m.serveUDP(protocol, l)
 		default:

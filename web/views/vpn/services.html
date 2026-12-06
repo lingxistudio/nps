@@ -50,9 +50,24 @@
                                 <form method="post" action="{{$.web_base_url}}/vpn/service/save" class="form-inline">
                                     <input type="hidden" name="protocol" value="{{.Protocol}}">
                                     <input type="hidden" name="enabled" value="{{if eq true .Running}}0{{else}}1{{end}}">
-                                    <input class="form-control input-sm" type="text" name="targets"
-                                           style="width:15em" value="{{.Targets}}"
-                                           placeholder="port=host:port">
+                                    <table class="table table-condensed m-b-xs" style="width:auto">
+                                        <tbody>
+                                        {{range .PortRows}}
+                                        <tr>
+                                            <td>
+                                                <input class="form-control input-sm" type="number" min="1" max="65535"
+                                                       name="port" style="width:7em" value="{{.Port}}">
+                                            </td>
+                                            <td class="text-muted">&rarr;</td>
+                                            <td>
+                                                <input class="form-control input-sm" type="text"
+                                                       name="target" style="width:13em" value="{{.Target}}"
+                                                       placeholder="127.0.0.1:10443">
+                                            </td>
+                                        </tr>
+                                        {{end}}
+                                        </tbody>
+                                    </table>
                                     {{if eq true .Running}}
                                     <button class="btn btn-white btn-xs" type="submit"
                                             langtag="word-vpnservicestop"></button>

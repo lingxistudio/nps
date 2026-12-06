@@ -84,3 +84,95 @@ func TestProtocolViewsCapableMatchesTransport(t *testing.T) {
 		}
 	}
 }
+
+// 多端口协议（IKEv2 / L2TP）每个端口一行独立提交。
+// 这条是 0.36.2 之前「点启用必报 invalid target」的回归点：
+// 那个版本把两行拼进一个 <input>，换行被浏览器吃掉，target 变成
+// 127.0.0.1:105004500=127.0.0.1:14500。
+func TestParseRelayPortsMultiPort(t *testing.T) {
+	ports, err := parseRelayPorts("ikev2",
+		[]string{"500", "4500"},
+		[]string{"127.0.0.1:10500", "127.0.0.1:14500"}, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(ports) != 2 {
+		t.Fatalf("want 2 ports, got %d: %+v", len(ports), ports)
+	}
+	for i, want := range []vpn.RelayPort{
+		{Proto: "udp", Port: 500, Target: "127.0.0.1:10500"},
+		{Proto: "udp", Port: 4500, Target: "127.0.0.1:14500"},
+	} {
+		if ports[i] != want {
+			t.Errorf("port %d = %+v, want %+v", i, ports[i], want)
+		}
+	}
+}
+
+// 旧表单那种粘成一串的输入必须给中文的可操作错误，不能拼出非法地址再让底层报英文
+func TestParseRelayPortsRejectsGluedTargets(t *testing.T) {
+	_, err := parseRelayPorts("ikev2", nil, nil, "500=127.0.0.1:105004500=127.0.0.1:14500")
+	if err == nil {
+		t.Fatal("glued targets must be rejected")
+	}
+	if !strings.Contains(err.Error(), "每个端口单独一行") {
+		t.Fatalf("error should tell how to fix it: %v", err)
+	}
+}
+
+// 单端口的旧写法仍然可用，别为了修多端口把兼容性一起砍掉
+func TestParseRelayPortsLegacySingle(t *testing.T) {
+	ports, err := parseRelayPorts("sstp", nil, nil, "8443=127.0.0.1:18443")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(ports) != 1 || ports[0].Port != 8443 || ports[0].Target != "127.0.0.1:18443" {
+		t.Fatalf("got %+v", ports)
+	}
+}
+
+// 什么都没填就按协议声明的默认端口
+func TestParseRelayPortsDefaults(t *testing.T) {
+	ports, err := parseRelayPorts("sstp", nil, nil, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(ports) != 1 || ports[0].Port != 443 || ports[0].Target != "127.0.0.1:10443" {
+		t.Fatalf("got %+v", ports)
+	}
+}
+
+// 端口留空但填了目标时，端口用声明的默认值，不能变成 0
+func TestParseRelayPortsKeepsDeclaredPort(t *testing.T) {
+	ports, err := parseRelayPorts("sstp", []string{""}, []string{"10.0.0.9:443"}, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(ports) != 1 || ports[0].Port != 443 || ports[0].Target != "10.0.0.9:443" {
+		t.Fatalf("got %+v", ports)
+	}
+}
+
+// 填错的目标要指名是哪个端口、该长什么样
+func TestParseRelayPortsRejectsBadTarget(t *testing.T) {
+	_, err := parseRelayPorts("ikev2", []string{"500"}, []string{"127.0.0.1"}, "")
+	if err == nil {
+		t.Fatal("bad target must be rejected")
+	}
+	for _, want := range []string{"500", "127.0.0.1:10500"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q should mention %q", err.Error(), want)
+		}
+	}
+}
+
+// 端口填成字母、以及同一端口填两行，都要当场报错而不是静默丢掉一行
+func TestParseRelayPortsRejectsBadAndDuplicatePort(t *testing.T) {
+	if _, err := parseRelayPorts("sstp", []string{"abc"}, nil, ""); err == nil {
+		t.Fatal("non numeric port must be rejected")
+	}
+	_, err := parseRelayPorts("ikev2", []string{"500", "500"}, nil, "")
+	if err == nil || !strings.Contains(err.Error(), "两次") {
+		t.Fatalf("duplicate port must be rejected: %v", err)
+	}
+}

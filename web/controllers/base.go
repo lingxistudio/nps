@@ -86,6 +86,11 @@ func (s *BaseController) display(tpl ...string) {
 // 错误
 func (s *BaseController) error() {
 	s.Data["web_base_url"] = beego.AppConfig.String("web_base_url")
+	// layout.html 里每个菜单项都用 eq 比较 .menu，这里不给默认值的话
+	// 错误页会在模板阶段报 invalid type for comparison，返回一张空白页。
+	if s.Data["menu"] == nil {
+		s.Data["menu"] = s.actionName
+	}
 	s.Layout = "public/layout.html"
 	s.TplName = "public/error.html"
 }

@@ -99,9 +99,22 @@ func (s *IndexController) GetTunnel() {
 	s.AjaxTable(list, cnt, cnt, nil)
 }
 
+// 新建 / 编辑页的 URL 参数是隧道类型（httpProxy），侧栏列表页的 key 是 http，
+// 不折一下这两页在侧栏里没有任何选中项。认不出的类型按 tcp 处理（与表单默认值一致）。
+func tunnelMenuName(mode string) string {
+	switch mode {
+	case "httpProxy", "http":
+		return "http"
+	case "tcp", "udp", "ftp", "socks5", "secret", "p2p", "file", "host":
+		return mode
+	}
+	return "tcp"
+}
+
 func (s *IndexController) Add() {
 	if s.Ctx.Request.Method == "GET" {
 		s.Data["type"] = s.getEscapeString("type")
+		s.Data["menu"] = tunnelMenuName(s.Data["type"].(string))
 		s.Data["client_id"] = s.getEscapeString("client_id")
 		// 客户端 ID 不是 1..N 连续，手填极易落空并换回「未找到客户端」，
 		// 因此这里直接给下拉；链接带了 client_id 就选中它。
@@ -175,11 +188,15 @@ func (s *IndexController) GetOneTunnel() {
 func (s *IndexController) Edit() {
 	id := s.GetIntNoErr("id")
 	if s.Ctx.Request.Method == "GET" {
-		if t, err := file.GetDb().GetTask(id); err != nil {
+		// 隧道不存在时必须直接返回：display() 会把 TplName 改回 index/edit.html，
+		// 于是错误页被覆盖成一份没有 .t 的空编辑页（模板在 eq false .t.TlsEnable 处报错）。
+		t, err := file.GetDb().GetTask(id)
+		if err != nil {
 			s.error()
-		} else {
-			s.Data["t"] = t
+			return
 		}
+		s.Data["t"] = t
+		s.Data["menu"] = tunnelMenuName(t.Mode)
 		s.SetInfo("edit tunnel")
 		s.display()
 	} else {

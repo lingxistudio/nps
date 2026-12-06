@@ -119,13 +119,21 @@ func npsOwnPorts() map[int]string {
 	return out
 }
 
-// checkOwnPorts 在真正监听前拦掉与 nps 自身端口冲突的入口
+// checkOwnPorts 在真正监听前拦掉与 nps 自身端口冲突的入口。
+// 提示必须给出两条都能立刻照做的路：改端口，或者把占用它的那项配置留空。
+// 只说「端口冲突」的话，用户不知道该去改哪一行。
 func checkOwnPorts(protocol string, ports []RelayPort) error {
 	own := npsOwnPorts()
 	for _, p := range ports {
 		if label, ok := own[p.Port]; ok {
-			return fmt.Errorf("%s 想监听 %d，但这个端口已被 nps 自己占用（%s）；"+
-				"改一个端口，或者把配置里那一项留空之后重启 nps", protocol, p.Port, label)
+			suggest := p.Port + 1000
+			if suggest > 65535 {
+				suggest = p.Port - 1000
+			}
+			return fmt.Errorf("%s 想监听 %d，但这个端口已被 nps 自己占用（%s）。"+
+				"两种改法选一种：① 把上面那个端口改成 %d（客户端就连 你的域名:%d）；"+
+				"② 把配置里的 %s 留空并重启 nps",
+				protocol, p.Port, label, suggest, suggest, label)
 		}
 	}
 	return nil

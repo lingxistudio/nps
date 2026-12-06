@@ -7,6 +7,8 @@ package controllers
 // nps 不主动去连 accel-ppp / strongSwan。
 
 import (
+	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -70,6 +72,13 @@ type vpnCreateView struct {
 	Err     string
 }
 
+// vpnRelayPortRow 是「转发到」列里的一行输入：一个公网端口对应一个转发目标。
+// 多端口协议（L2TP / IKEv2）必须一行一个，塞进单个 input 会丢掉换行。
+type vpnRelayPortRow struct {
+	Port   int
+	Target string
+}
+
 // vpnServiceRow 是服务端 VPN 入口页的一行：协议、默认端口、当前是否在监听、
 // 以及这条入口累计经过的连接数与上下行字节。
 type vpnServiceRow struct {
@@ -81,7 +90,7 @@ type vpnServiceRow struct {
 	Backend   string
 	PortsText string
 	Ports     []vpn.RelayPort
-	Targets   string
+	PortRows  []vpnRelayPortRow
 	Relayable bool
 	Running   bool
 	Conns     int64
@@ -225,7 +234,11 @@ func (s *VpnController) ServiceSave() {
 	}
 	protocol := strings.ToLower(strings.TrimSpace(s.GetString("protocol")))
 	enabled := s.GetString("enabled") == "1"
-	ports := parseRelayPorts(protocol, s.GetString("targets"))
+	ports, err := parseRelayPorts(protocol, s.GetStrings("port"), s.GetStrings("target"), s.GetString("targets"))
+	if err != nil {
+		s.renderServices(err.Error(), false)
+		return
+	}
 	if err := vpn.GetServices().Save(protocol, ports, enabled); err != nil {
 		s.renderServices(err.Error(), false)
 		return
@@ -245,56 +258,97 @@ func (s *VpnController) ServiceRemove() {
 	s.Redirect(s.vpnBase()+"/vpn/services?saved=1", 302)
 }
 
-// parseRelayPorts 解析「端口=目标」的多行输入，一行一个端口。
-// 端口留空用协议默认值；目标留空用 DefaultTarget(port)。
-// 端口不限于协议表里的那些：443 常被 nginx 或别的服务占着，管理员得能换口。
-func parseRelayPorts(protocol, raw string) []vpn.RelayPort {
+// parseRelayPorts 读「公网端口 + 转发目标」两列输入（每个端口一行，同名多值）。
+// 端口留空用协议默认值，目标留空用 DefaultTarget(port)；端口不限于协议表里的那些：
+// 443 常被 nginx 或 nps 自己的域名代理占着，管理员得能换口。
+//
+// legacy 兼容旧版的单串 "port=host:port"。它在多端口协议上一定会坏：那个串里
+// 带换行，而浏览器的单行 input 会吃掉换行，两行粘成
+// "500=127.0.0.1:105004500=127.0.0.1:14500"，于是启用了却报 invalid target。
+// 这里遇到多个 "=" 就直接给出能照做的错误，而不是拼出一个非法地址再让底层报英文。
+func parseRelayPorts(protocol string, portRaw, targetRaw []string, legacy string) ([]vpn.RelayPort, error) {
 	var declared []vpn.RelayPort
+	title := protocol
 	if p, ok := vpn.Lookup(protocol); ok {
 		declared = vpn.RelayPorts(p)
+		title = p.Title
 	}
-	byPort := make(map[int]vpn.RelayPort, len(declared))
-	for _, d := range declared {
-		byPort[d.Port] = d
+	if strings.Count(legacy, "=") > 1 {
+		return nil, fmt.Errorf("%s 有多个端口，请每个端口单独一行填「公网端口」和「转发目标」，"+
+			"不要把多个 port=host:port 拼在一起", title)
 	}
-	if strings.TrimSpace(raw) == "" {
-		return declared
+	if len(portRaw) == 0 && strings.TrimSpace(legacy) != "" {
+		if i := strings.Index(legacy, "="); i >= 0 {
+			portRaw = []string{strings.TrimSpace(legacy[:i])}
+			targetRaw = []string{strings.TrimSpace(legacy[i+1:])}
+		} else {
+			portRaw = []string{strings.TrimSpace(legacy)}
+		}
 	}
-	out := make([]vpn.RelayPort, 0, len(declared))
-	for _, line := range strings.Split(raw, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
+	if len(portRaw) == 0 && len(targetRaw) == 0 {
+		return declared, nil
+	}
+
+	total := len(portRaw)
+	if len(targetRaw) > total {
+		total = len(targetRaw)
+	}
+	out := make([]vpn.RelayPort, 0, total)
+	seen := make(map[int]bool, total)
+	for i := 0; i < total; i++ {
+		portText := strings.TrimSpace(at(portRaw, i))
+		target := strings.TrimSpace(at(targetRaw, i))
+		if portText == "" && target == "" {
 			continue
 		}
-		portText, target := line, ""
-		if i := strings.IndexAny(line, "= \t"); i >= 0 {
-			portText, target = strings.TrimSpace(line[:i]), strings.TrimSpace(line[i+1:])
+		def := vpn.RelayPort{}
+		if i < len(declared) {
+			def = declared[i]
 		}
-		port, err := strconv.Atoi(portText)
-		if err != nil || port <= 0 || port > 65535 {
-			continue
+		port := def.Port
+		if portText != "" {
+			v, err := strconv.Atoi(portText)
+			if err != nil || v <= 0 || v > 65535 {
+				return nil, fmt.Errorf("%s 第 %d 行的端口「%s」不是 1-65535 之间的数字", title, i+1, portText)
+			}
+			port = v
 		}
-		d, ok := byPort[port]
-		if !ok {
-			// 自定义端口沿用该协议声明端口的协议类型（tcp / udp）
-			proto := "tcp"
+		if port == 0 {
+			return nil, fmt.Errorf("%s 第 %d 行没有填端口", title, i+1)
+		}
+		if seen[port] {
+			return nil, fmt.Errorf("%s 的端口 %d 填了两次，一个端口只能对应一个目标", title, port)
+		}
+		seen[port] = true
+
+		proto := def.Proto
+		if proto == "" {
+			proto = "tcp"
 			if len(declared) > 0 {
 				proto = declared[0].Proto
 			}
-			d = vpn.RelayPort{Proto: proto, Port: port}
 		}
-		if target != "" {
-			d.Target = target
+		if target == "" {
+			target = vpn.DefaultTarget(port)
 		}
-		if d.Target == "" {
-			d.Target = vpn.DefaultTarget(port)
+		if _, _, err := net.SplitHostPort(target); err != nil {
+			return nil, fmt.Errorf("%s 的端口 %d 转发目标「%s」不合法，应形如 127.0.0.1:%d",
+				title, port, target, port+10000)
 		}
-		out = append(out, d)
+		out = append(out, vpn.RelayPort{Proto: proto, Port: port, Target: target})
 	}
 	if len(out) == 0 {
-		return declared
+		return declared, nil
 	}
-	return out
+	return out, nil
+}
+
+// at 越界时返回空串：表单里两列长度可能对不上（有一行被浏览器剔掉时）
+func at(list []string, i int) string {
+	if i < 0 || i >= len(list) {
+		return ""
+	}
+	return list[i]
 }
 
 func (s *VpnController) renderServices(errMsg string, saved bool) {
@@ -323,9 +377,9 @@ func (s *VpnController) renderServices(errMsg string, saved bool) {
 func (s *VpnController) serviceRow(protocol string, ports []vpn.RelayPort, running bool) vpnServiceRow {
 	p, _ := vpn.Lookup(protocol)
 	conns, rx, tx := vpn.Relay().Totals(protocol)
-	lines := make([]string, 0, len(ports))
+	rows := make([]vpnRelayPortRow, 0, len(ports))
 	for _, port := range ports {
-		lines = append(lines, strconv.Itoa(port.Port)+"="+port.Target)
+		rows = append(rows, vpnRelayPortRow{Port: port.Port, Target: port.Target})
 	}
 	return vpnServiceRow{
 		Protocol:  protocol,
@@ -336,7 +390,7 @@ func (s *VpnController) serviceRow(protocol string, ports []vpn.RelayPort, runni
 		Backend:   p.Backend,
 		PortsText: portsText(p.Ports),
 		Ports:     ports,
-		Targets:   strings.Join(lines, "\n"),
+		PortRows:  rows,
 		Relayable: vpn.CanRelay(p),
 		Running:   running,
 		Conns:     conns,
