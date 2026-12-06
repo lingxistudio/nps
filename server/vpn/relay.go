@@ -55,10 +55,31 @@ type RelayPort struct {
 	Target string `json:"target"`
 }
 
+// 服务端 VPN 的两种拓扑。这个区分是必须的，因为它们的失效原因完全不同：
+//   - 中继：nps 占公网端口，转给另一台机器上的守护进程。好处是守护进程可以藏在
+//     NAT 后面；代价是守护进程看到的对端一律是 127.0.0.1，而且 GRE / ESP 转不了。
+//   - 直连：守护进程与 nps 在同一台有公网 IP 的服务器上，自己绑公网端口。没有中间层，
+//     客户端 IP 保留，六个协议全都能跑。这是单机部署该用的方式。
+const (
+	// ModeRelay 由 nps 转发到守护进程
+	ModeRelay = "relay"
+	// ModeDirect 守护进程自己占用公网端口，nps 不参与数据面
+	ModeDirect = "direct"
+)
+
+// NormalizeMode 把空值和老配置当成中继，其余非法值也回落到中继
+func NormalizeMode(mode string) string {
+	if strings.ToLower(strings.TrimSpace(mode)) == ModeDirect {
+		return ModeDirect
+	}
+	return ModeRelay
+}
+
 // RelayService 是一套已启用的服务端 VPN 入口，落盘到 conf/vpn_services.json
 type RelayService struct {
 	Protocol string      `json:"protocol"`
 	Enabled  bool        `json:"enabled"`
+	Mode     string      `json:"mode,omitempty"`
 	Ports    []RelayPort `json:"ports"`
 	// UpdatedAt 供页面显示「上次修改」，也用来判断配置是否被手工改过
 	UpdatedAt int64 `json:"updated_at"`
@@ -493,6 +514,20 @@ func RelayPorts(p Protocol) []RelayPort {
 	return out
 }
 
+// DirectPorts 是直连模式下要记录的端口：只有端口号，不带转发目标。
+// 页面上要靠它显示「守护进程该占哪几个端口」，也靠它做端口冲突检查。
+func DirectPorts(p Protocol) []RelayPort {
+	out := make([]RelayPort, 0, len(p.Ports))
+	for _, port := range p.Ports {
+		if port.Port == 0 {
+			// GRE / ESP 没有端口，但它们照样要在防火墙里放行，另行在提示里说明
+			continue
+		}
+		out = append(out, RelayPort{Proto: port.Proto, Port: port.Port})
+	}
+	return out
+}
+
 // CanRelay 判断某协议能否由 nps 在服务端中继。能中继的条件很窄：
 // 数据面必须是单一 TCP/UDP 流，且守护进程能听在任意端口上。
 //
@@ -520,4 +555,18 @@ func relayBlockReason(p Protocol) string {
 		return "SOCKS5 是隧道的 mode，出口由 npc 侧提供，服务端没有可中继的监听"
 	}
 	return p.Title + " 的数据面无法用 TCP/UDP 中继"
+}
+
+// CanDirect 判断某协议能否由守护进程自己占用公网端口。
+//
+// 这和 CanRelay 几乎互补：GRE / ESP 没有端口，只能直连；而 SOCKS5 根本没有
+// 服务端监听，两条路都不通。直连不需要「边界机」——nps 和守护进程跑在同一台
+// 有公网 IP 的服务器上时，这台机器自己就是边界机。
+func CanDirect(p Protocol) bool { return directBlockReason(p) == "" }
+
+func directBlockReason(p Protocol) string {
+	if p.Name == "socks5" {
+		return "SOCKS5 由 npc 侧提供出口，服务端没有可监听的端口。请在「新建隧道」里用 mode=socks5 建一条"
+	}
+	return ""
 }

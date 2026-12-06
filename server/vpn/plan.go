@@ -25,8 +25,11 @@ type User struct {
 
 // Request 是一次部署计划请求。Pool 是分给客户端的地址池，PublicHost 是客户端要连的公网地址。
 // ReportURL / ReportKey 用于生成会话上报脚本，留空则写占位值。
+// Mode 是拓扑：relay=守护进程在另一台机器上，由 nps 转公网端口；direct=守护进程与 nps 同机，
+// 自己占公网端口（不需要额外的边界机）。留空按 relay 处理，兼容老调用方。
 type Request struct {
 	Protocol   string `json:"protocol"`
+	Mode       string `json:"mode"`
 	PublicHost string `json:"public_host"`
 	Target     string `json:"target"`
 	Pool       string `json:"pool"`
@@ -63,6 +66,7 @@ type ClientHint struct {
 // Plan 是判定结果：承载方式 + 隧道清单 + 配置文件 + 操作步骤
 type Plan struct {
 	Protocol  string       `json:"protocol"`
+	Mode      string       `json:"mode"`
 	Title     string       `json:"title"`
 	Backend   string       `json:"backend"`
 	Transport string       `json:"transport"`
@@ -78,11 +82,14 @@ type Plan struct {
 
 // BuildPlan 先判定承载方式，再生成配置。判定为 edge-only 的协议不返回隧道清单，
 // 免得用户照着映射出一个收不到 GRE/ESP 的端口。
+// 拓扑为 direct 时一个隧道都不生成：公网端口由守护进程自己绑。
 func BuildPlan(req Request) (*Plan, error) {
 	p, ok := Lookup(req.Protocol)
 	if !ok {
 		return nil, fmt.Errorf("unsupported vpn protocol %q, supported: %s", req.Protocol, strings.Join(names(), ", "))
 	}
+	mode := NormalizeMode(req.Mode)
+	direct := mode == ModeDirect
 	pool, err := parsePool(req.Pool)
 	if err != nil {
 		return nil, err
@@ -90,10 +97,15 @@ func BuildPlan(req Request) (*Plan, error) {
 	publicHost := strings.TrimSpace(req.PublicHost)
 	plan := &Plan{
 		Protocol:  p.Name,
+		Mode:      mode,
 		Title:     p.Title,
 		TitleKey:  p.TitleKey,
 		Backend:   p.Backend,
 		Transport: p.Transport,
+	}
+	if direct {
+		// 直连没有隧道这一层，承载方式的说法跟着变，否则页面上会写「可走隧道」却一条隧道都没有
+		plan.Transport = "direct"
 	}
 	if publicHost == "" {
 		publicHost = "vpn.example.com"
@@ -135,7 +147,7 @@ func BuildPlan(req Request) (*Plan, error) {
 			Content: accelConf(p, pool, dns, req.Users, certPair{}, "", true),
 		})
 		plan.Steps = append(plan.Steps,
-			"在边界机安装 accel-ppp（Debian/Ubuntu: apt install accel-ppp，或自行编译 1.12+）",
+			installStep(direct, "accel-ppp")+"（Debian/Ubuntu: apt install accel-ppp，或自行编译 1.12+）",
 			"落盘 /etc/accel-ppp.conf（见 files）",
 			"上游安全组/防火墙放行 TCP 1723 与 IP 协议 47（GRE）——GRE 没有端口，只放行 1723 会握手成功但数据不通",
 			"开启转发：sysctl -w net.ipv4.ip_forward=1，并加 SNAT：iptables -t nat -A POSTROUTING -s "+pool.CIDR+" -j MASQUERADE",
@@ -144,7 +156,7 @@ func BuildPlan(req Request) (*Plan, error) {
 		plan.Warnings = append(plan.Warnings,
 			"数据面 GRE 是 IP 协议 47，防火墙必须按协议放行而不是按端口放行；只开 1723 会「拨号成功但打不开网页」",
 			"PPTP 的 MPPE 是 RC4-128 弱加密，且 MS-CHAPv2 已被证明可离线破解，只建议给必须兼容的老设备用",
-			"当前拓扑是 edge-only：PPTP 的服务端必须和公网地址在同一台机器上，nps 隧道帮不上忙",
+			greTopologyWarning(direct),
 		)
 		plan.Client = ClientHint{
 			Server:   publicHost,
@@ -156,23 +168,38 @@ func BuildPlan(req Request) (*Plan, error) {
 		if err := requireUsers(req.Users); err != nil {
 			return nil, err
 		}
-		target, err := tunnelTarget(req.Target, 1701, plan)
-		if err != nil {
-			return nil, err
+		bind := ""
+		if !direct {
+			target, err := tunnelTarget(req.Target, 1701, plan)
+			if err != nil {
+				return nil, err
+			}
+			plan.Tunnels = tunnelSpecs(p, target)
+			bind = bindForTarget(target)
 		}
-		plan.Tunnels = tunnelSpecs(p, target)
 		plan.Files = append(plan.Files, ConfigFile{
 			Path:    "/etc/accel-ppp.conf",
-			Content: accelConf(p, pool, dns, req.Users, certPair{}, bindForTarget(target), true),
+			Content: accelConf(p, pool, dns, req.Users, certPair{}, bind, true),
 		})
 		if strings.TrimSpace(req.PSK) == "" {
 			plan.Warnings = append(plan.Warnings, "没有给 psk：IPsec 阶段需要预共享密钥，strongSwan 侧请参考 ipsec 协议生成的配置补上")
 		}
 		plan.Steps = append(plan.Steps,
-			"内网机器安装 accel-ppp，落盘 /etc/accel-ppp.conf（见 files）",
-			"在 nps 上建 files 对应的隧道（target 指向内网 accel-pppd）",
-			"IPsec 侧用 strongSwan 起 IKEv1 PSK + forceencaps=yes，让 ESP 封进 UDP 4500",
-			"服务端放行 UDP 1701、500、4500；udp 隧道已把这些端口映射到公网",
+			"装 accel-ppp，落盘 /etc/accel-ppp.conf（见 files）",
+		)
+		if direct {
+			plan.Steps = append(plan.Steps,
+				"IPsec 侧用 strongSwan 起 IKEv1 PSK + forceencaps=yes，让 ESP 封进 UDP 4500",
+				"放行 UDP 1701、500、4500（守护进程与 strongSwan 自己听这三个端口，nps 不参与）",
+			)
+		} else {
+			plan.Steps = append(plan.Steps,
+				"在 nps 上建 files 对应的隧道（target 指向内网 accel-pppd）",
+				"IPsec 侧用 strongSwan 起 IKEv1 PSK + forceencaps=yes，让 ESP 封进 UDP 4500",
+				"服务端放行 UDP 1701、500、4500；udp 隧道已把这些端口映射到公网",
+			)
+		}
+		plan.Steps = append(plan.Steps,
 			"开启转发与 SNAT：iptables -t nat -A POSTROUTING -s "+pool.CIDR+" -j MASQUERADE",
 		)
 		plan.Client = ClientHint{
@@ -185,17 +212,20 @@ func BuildPlan(req Request) (*Plan, error) {
 		if err := requireUsers(req.Users); err != nil {
 			return nil, err
 		}
-		target, err := tunnelTarget(req.Target, 443, plan)
-		if err != nil {
-			return nil, err
-		}
-		plan.Tunnels = tunnelSpecs(p, target)
 		cn := strings.TrimSpace(req.CertCN)
 		if cn == "" {
 			cn = publicHost
 		}
 		cert := certPair{CertFile: certDir + "/sstp.pem", KeyFile: certDir + "/sstp.key"}
-		bind := bindForTarget(target)
+		bind := ""
+		if !direct {
+			target, err := tunnelTarget(req.Target, 443, plan)
+			if err != nil {
+				return nil, err
+			}
+			plan.Tunnels = tunnelSpecs(p, target)
+			bind = bindForTarget(target)
+		}
 		plan.Files = append(plan.Files, ConfigFile{
 			Path:    "/etc/accel-ppp.conf",
 			Content: accelConf(p, pool, dns, req.Users, cert, bind, true),
@@ -204,14 +234,31 @@ func BuildPlan(req Request) (*Plan, error) {
 			"生成自签证书（生产环境换成正式证书，SAN 必须包含客户端连接的域名）："+
 				"openssl req -x509 -nodes -days 3650 -newkey rsa:2048 -keyout "+cert.KeyFile+
 				" -out "+cert.CertFile+" -subj /CN="+cn+" -addext subjectAltName=DNS:"+cn,
-			"内网机器安装 accel-ppp，落盘 /etc/accel-ppp.conf（见 files）",
-			"在 nps 上建 files 对应的 tcp 443 隧道；服务端 443 被 web 占用时改隧道端口，同时把证书 SAN 与客户端地址改成新端口对应的域名",
-			"开启转发与 SNAT：iptables -t nat -A POSTROUTING -s "+pool.CIDR+" -j MASQUERADE",
+			"装 accel-ppp（apt install accel-ppp，或自行编译 1.12+），落盘 /etc/accel-ppp.conf（见 files）",
+		)
+		if direct {
+			// 直连：没有隧道这一层，把 443 直接交给 accel-pppd
+			plan.Steps = append(plan.Steps,
+				"这台机器上不要有其他程序占 443（nps 的 https_proxy_port 必须留空），否则 accel-pppd 绑不上",
+				"systemctl restart accel-ppp，然后用 ss -lntp | grep 443 确认是 accel-pppd 在听",
+			)
+		} else {
+			plan.Steps = append(plan.Steps,
+				"在 nps 上建 files 对应的 tcp 443 隧道；服务端 443 被 web 占用时改隧道端口，同时把证书 SAN 与客户端地址改成新端口对应的域名",
+			)
+		}
+		plan.Steps = append(plan.Steps,
+			"放行公网 443；开启转发与 SNAT：sysctl -w net.ipv4.ip_forward=1 && iptables -t nat -A POSTROUTING -s "+pool.CIDR+" -j MASQUERADE",
 			"客户端填 https://"+cn+"，证书是自签时需要在客户端信任该证书",
 		)
 		plan.Warnings = append(plan.Warnings,
 			"证书 CN/SAN 与客户端地址不一致时，Windows 会直接报「服务器证书无效」并断开，SSTP 不会降级",
 		)
+		if direct {
+			plan.Warnings = append(plan.Warnings,
+				"直连模式下客户端拨号失败的排查顺序是：ss -lntp 看 443 有没有 accel-pppd、"+
+					"journalctl -u accel-ppp 看握手日志、最后才是证书。后台「服务端 VPN」页的后端探测能直接告诉你第一项")
+		}
 		if bind != "" {
 			plan.Warnings = append(plan.Warnings,
 				"accel-pppd 的 bind 按目标写成了 "+bind+"：公网 443 归 nps，守护进程只听本机；"+
@@ -230,11 +277,13 @@ func BuildPlan(req Request) (*Plan, error) {
 		if strings.TrimSpace(req.PSK) != "" {
 			plan.Warnings = append(plan.Warnings, "IKEv2 计划里给了 psk：EAP 认证用不到 psk，同一份 secrets 里两种认证只能选一种")
 		}
-		target, err := tunnelTarget(req.Target, 500, plan)
-		if err != nil {
-			return nil, err
+		if !direct {
+			target, err := tunnelTarget(req.Target, 500, plan)
+			if err != nil {
+				return nil, err
+			}
+			plan.Tunnels = tunnelSpecs(p, target)
 		}
-		plan.Tunnels = tunnelSpecs(p, target)
 		cn := strings.TrimSpace(req.CertCN)
 		if cn == "" {
 			cn = publicHost
@@ -247,12 +296,23 @@ func BuildPlan(req Request) (*Plan, error) {
 			"生成服务端证书：ipsec pki --gen --outform pem > server.key，再用 ipsec pki --self/--pub + --issue 签发并写到 /etc/swanctl/x509、/etc/swanctl/private",
 			"落盘 /etc/swanctl/swanctl.conf（见 files），注意 certs/id 与证书 CN 一致",
 			"swanctl --load-all（或 systemctl restart strongswan）",
-			"在 nps 上建两条 udp 隧道，分别指向内网 strongSwan 的 500 与 4500",
+		)
+		if direct {
+			plan.Steps = append(plan.Steps,
+				"放行 UDP 500 与 4500：strongSwan 自己听这两个端口，nps 不要再开 IKEv2 入口",
+				"用 ss -lnup | grep -E ':(500|4500)\\b' 确认 charon 已经在听",
+			)
+		} else {
+			plan.Steps = append(plan.Steps,
+				"在 nps 上建两条 udp 隧道，分别指向内网 strongSwan 的 500 与 4500",
+			)
+		}
+		plan.Steps = append(plan.Steps,
 			"开启转发与 SNAT：iptables -t nat -A POSTROUTING -s "+pool.CIDR+" -j MASQUERADE",
 			"客户端新建 IKEv2 连接，地址填 "+cn+"，认证方式 EAP/MS-CHAPv2",
 		)
 		plan.Warnings = append(plan.Warnings,
-			"只映射 500 不映射 4500 时，前半段协商成功、数据面不通：NAT 后面的客户端一定会走 NAT-T",
+			"只放行 500 不放行 4500 时，前半段协商成功、数据面不通：NAT 后面的客户端一定会走 NAT-T",
 		)
 		plan.Client = ClientHint{
 			Server:   cn,
@@ -275,12 +335,12 @@ func BuildPlan(req Request) (*Plan, error) {
 		plan.Steps = append(plan.Steps,
 			"落盘 /etc/swanctl/swanctl.conf（见 files）",
 			"swanctl --load-all（或 systemctl restart strongswan）",
-			"边界机放行 UDP 500 与 IP 协议 50（ESP）；两端都开 forceencaps=yes 后方可改用 udp 4500 透传",
+			"放行 UDP 500 与 IP 协议 50（ESP）；两端都开 forceencaps=yes 后方可改用 udp 4500",
 			"开启转发与 SNAT：iptables -t nat -A POSTROUTING -s "+pool.CIDR+" -j MASQUERADE",
 		)
 		plan.Warnings = append(plan.Warnings,
 			"配置里已经是 forceencaps=yes（NAT-T），客户端必须也支持才走 UDP 4500；老设备可能只发原生 ESP",
-			"当前拓扑是 edge-only：IPsec 服务端必须和公网地址在同一台机器上",
+			greTopologyWarning(direct),
 		)
 		plan.Client = ClientHint{
 			Server: cn,
@@ -318,7 +378,7 @@ func BuildPlan(req Request) (*Plan, error) {
 			"strongSwan 没有 ip-up 脚本，本次不生成上报脚本：IKEv2/IPsec 的在线客户端需要由边界机"+
 				"自行轮询 swanctl --list-sas 后 POST 到 /api/v1/vpn/sessions，否则后台只显示 0 个在线")
 	}
-	if p.TunnelMode == "udp" {
+	if p.TunnelMode == "udp" && !direct {
 		plan.Warnings = append(plan.Warnings,
 			"隧道侧按来源地址维护 UDP 会话、空闲 120 秒回收：SA 建成后若长时间没有业务报文，"+
 				"又关掉了客户端自带的 NAT-T keepalive，下次发包会从新端口进来导致 SA 失配。"+
@@ -328,7 +388,31 @@ func BuildPlan(req Request) (*Plan, error) {
 		plan.Warnings = append(plan.Warnings,
 			"没有生成 nps 隧道：该协议的数据面无法被 TCP/UDP 隧道承载")
 	}
+	if direct {
+		plan.Warnings = append(plan.Warnings,
+			"直连模式：公网端口由守护进程自己占用，nps 只生成配置与显示状态。"+
+				"nps 的域名代理（http_proxy_port / https_proxy_port）不能与这些端口重叠，否则守护进程会绑不上")
+	}
 	return plan, nil
+}
+
+// installStep 区分两种拓扑该在哪台机器上装守护进程。
+// 直连时就是 nps 所在的这台，不需要另找一台「边界机」。
+func installStep(direct bool, backend string) string {
+	if direct {
+		return "在 nps 所在这台服务器上安装 " + backend + "（它自己就是出口，不需要额外的边界机）"
+	}
+	return "在边界机安装 " + backend
+}
+
+// greTopologyWarning 说明 GRE / ESP 这类无端口协议与拓扑的关系
+func greTopologyWarning(direct bool) string {
+	if direct {
+		return "GRE / ESP 没有端口，只能由这台服务器上的守护进程直接收发：" +
+			"直连模式正是这种情况，所以 PPTP 与原生 IPsec 在单机上是可以跑通的"
+	}
+	return "当前拓扑是中继：GRE / ESP 没有端口，nps 转发不了。要么改用直连模式（守护进程与 nps 同机），" +
+		"要么让守护进程自己绑在公网地址上"
 }
 
 // tunnelSpecs 把协议声明的端口转成隧道清单。第二条及以后的端口复用 target 的地址、

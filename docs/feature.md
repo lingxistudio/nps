@@ -1002,6 +1002,46 @@ sstp 的 18471 正常监听；第二次重启日志里不再出现 ikev2。页�
 未验证：真实 strongSwan 在同一台机器上占住 500/4500 后再点启用（本机没有 Linux + charon）；
 Windows IKEEXT 的占用只在真实 nps 上观察到了 bind 失败的原始错误，没有单独抓包确认。
 
+## 0.37.0 直连模式：VPN 不再需要边界机，并给出后端探测
+
+**现象**：客户端一直只报「尝试的 VPN 隧道失败」，改完 `bind=` 也没变好。按 0.36.x 的做法，
+服务端直通把公网 443 转给 `127.0.0.1:10443`，守护进程必须正好听在 10443 上——这一条中继
+链路本身就有两个副作用：守护进程看到的对端一律是 `127.0.0.1`，以及只要 accel-pppd 没起，
+客户端拿到的就是一句没有任何信息量的失败。
+
+**根因**：把「单机部署」硬套进了「跨机中继」的模型。服务端直通本来是给「守护进程在另一台
+内网机器上」准备的，但绝大多数部署里 nps 和守护进程就在同一台有公网 IP 的服务器上，这台
+机器本身就已经是边界机，中间那一层既没必要又有代价。
+
+**改法**：
+
+- `server/vpn/relay.go`：引入 `ModeDirect` / `ModeRelay` 两种拓扑。直连时 nps 一个端口都不监听，
+  公网端口由守护进程自己占；`CanDirect` 与 `CanRelay` 互补——GRE / ESP 只能直连，SOCKS5 两条路都不通。
+  `RelayService` 增加 `mode` 字段，`RelayPort.Target` 在直连时被清空（留着会让人以为还在中继）。
+- `server/vpn/probe.go`（新）：`ProbeBackend` 真的去拨目标端口。TCP 能给出确定结论
+  （`ok` / `refused` / `timeout`），UDP 没有握手就如实说「探不出来」并给出 `ss` 命令，
+  不编一个假结论。结论是机器码，页面按码取 `languages.xml` 词条，英文界面不会冒出中文。
+- `server/vpn/service_store.go`：`Save` 接受 mode；直连时只做端口冲突检查并落盘，不启动监听。
+  `Restore` 对直连条目只清理升级前残留的中继监听，不把它改成「已停用」。
+- `web/controllers/vpn.go` + `views/vpn/services.html`：每行加拓扑下拉（只有两种都支持的协议才给选择），
+  已启用的行显示「后端探测」结果与探测地址；未配置的协议默认按直连渲染。
+- `server/vpn/plan.go`：`Request.Mode` 走同一套拓扑。直连时计划里不生成隧道，accel-pppd 的 `bind`
+  留空让它按协议默认端口监听，步骤改成「不要有其他程序占 443」而不是「去建一条隧道」。
+
+**验证**：真实 `nps.exe`（`web_port=18090`，`https_proxy_port=443`）实测：
+服务端 VPN 页 5 行有拓扑字段、SSTP 行默认选中直连、PPTP 不再显示「只能边界机」；
+直连启用 PPTP（1723）后 `vpn_services.json` 为 `mode=direct`、`target` 为空，且
+`Get-NetTCPConnection -LocalPort 1723` 为空——nps 没有监听；直连启用 SSTP 443 被拦下并点名
+`https_proxy_port`，换 1443 后启用成功、nps 仍不监听，页面显示「连接被拒绝」+ `127.0.0.1:1443`；
+中继模式（1444 → `127.0.0.1:11444`）照旧真的在监听。REST 侧 `/api/v1/vpn/plan`：
+直连返回 `mode=direct`、`tunnels=null`、配置里没有 10443；中继仍返回 1 条隧道与
+`bind=127.0.0.1:10443`；PPTP 直连也不返回隧道。中英文两版页面 `Missing language string` 均为 0。
+`go build` / `go vet` / `go test -count=1 ./server/... ./web/... ./lib/... ./client/...` 全通过，
+新增 `probe_test.go` 8 个用例。
+
+未验证：真实 accel-pppd / strongSwan 在本机直连监听（本机没有 Linux 边界机，只验证了「nps 不占端口」
+与「探测如实报 refused」两端）；Windows SSTP 客户端对着直连模式的实际拨号。
+
 
 
 

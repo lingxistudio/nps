@@ -488,7 +488,7 @@ func TestServiceStoreToggleAndReload(t *testing.T) {
 
 	port := freePort(t, "tcp")
 	ports := []RelayPort{{Proto: "tcp", Port: port, Target: "127.0.0.1:9"}}
-	if err := s.Save("sstp", ports, true); err != nil {
+	if err := s.Save("sstp", ports, true, ModeRelay); err != nil {
 		t.Fatalf("save enabled: %v", err)
 	}
 	// 端口确实在监听
@@ -504,7 +504,7 @@ func TestServiceStoreToggleAndReload(t *testing.T) {
 		t.Fatalf("reload got %+v ok=%v", got, ok)
 	}
 
-	if err := s.Save("sstp", ports, false); err != nil {
+	if err := s.Save("sstp", ports, false, ModeRelay); err != nil {
 		t.Fatalf("save disabled: %v", err)
 	}
 	if _, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(port), 500*time.Millisecond); err == nil {
@@ -519,7 +519,7 @@ func TestServiceStoreToggleAndReload(t *testing.T) {
 func TestServiceStoreRejectsEdgeOnly(t *testing.T) {
 	s := NewServiceStore(filepath.Join(t.TempDir(), servicesFileName))
 	for _, name := range []string{"pptp", "ipsec", "ikev2", "l2tp", "socks5"} {
-		err := s.Save(name, nil, true)
+		err := s.Save(name, nil, true, ModeRelay)
 		if err == nil {
 			t.Fatalf("%s should be rejected", name)
 		}
@@ -546,7 +546,7 @@ func TestServiceStoreRejectsOwnPort(t *testing.T) {
 	}
 	defer func() { _ = beego.AppConfig.Set("https_proxy_port", old) }()
 
-	err := s.Save("sstp", []RelayPort{{Proto: "tcp", Port: 443, Target: "127.0.0.1:10443"}}, true)
+	err := s.Save("sstp", []RelayPort{{Proto: "tcp", Port: 443, Target: "127.0.0.1:10443"}}, true, ModeRelay)
 	if err == nil {
 		Relay().StopAll()
 		t.Fatal("port 443 collides with https_proxy_port and must be rejected")
@@ -561,7 +561,7 @@ func TestServiceStoreRejectsOwnPort(t *testing.T) {
 		t.Fatal("rejected service must not be saved")
 	}
 	// 换成没人用的端口要能正常启用
-	if err := s.Save("sstp", []RelayPort{{Proto: "tcp", Port: freePort(t, "tcp"), Target: "127.0.0.1:10443"}}, true); err != nil {
+	if err := s.Save("sstp", []RelayPort{{Proto: "tcp", Port: freePort(t, "tcp"), Target: "127.0.0.1:10443"}}, true, ModeRelay); err != nil {
 		t.Fatalf("free port should work: %v", err)
 	}
 	Relay().StopAll()

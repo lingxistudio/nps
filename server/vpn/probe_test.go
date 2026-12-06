@@ -1,0 +1,200 @@
+package vpn
+
+// 直连模式的用例：nps 不碰数据面，公网端口由守护进程自己占。
+// 这条路是「不需要边界机」的关键——单机部署时这台服务器自己就是出口。
+
+import (
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/astaxie/beego"
+)
+
+// 探测必须能区分「有进程在听」和「没人听」，
+// 这正是客户端只说「VPN 隧道失败」时唯一缺的那个信息。
+func TestProbeBackendTCP(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer l.Close()
+	addr := l.Addr().String()
+
+	if got := ProbeBackend("tcp", addr); !got.OK || got.Code != ProbeOK {
+		t.Fatalf("listening port should probe ok: %+v", got)
+	}
+
+	closed := "127.0.0.1:" + strconv.Itoa(freePort(t, "tcp"))
+	if got := ProbeBackend("tcp", closed); got.OK || got.Code != ProbeRefused {
+		t.Fatalf("closed port should be refused: %+v", got)
+	}
+	if got := ProbeBackend("tcp", "127.0.0.1"); got.Code != ProbeBadAddr {
+		t.Fatalf("host without port should be bad addr: %+v", got)
+	}
+}
+
+// UDP 探不出来时必须如实说，不能编一个「OK」
+func TestProbeBackendUDPIsHonest(t *testing.T) {
+	got := ProbeBackend("udp", "127.0.0.1:500")
+	if got.OK || got.Code != ProbeNoUDP {
+		t.Fatalf("udp should not claim reachable: %+v", got)
+	}
+	if !strings.Contains(got.Detail, "500") {
+		t.Errorf("udp probe should tell the user which port to check: %q", got.Detail)
+	}
+	if !strings.Contains(got.Detail, "确认") {
+		t.Errorf("udp probe should point at a manual check: %q", got.Detail)
+	}
+}
+
+// 直连时探测的地址是本机回环上的端口，而不是中继的转发目标
+func TestProbeEntryDirectUsesLoopback(t *testing.T) {
+	port := freePort(t, "tcp")
+	got := ProbeEntry(RelayService{
+		Protocol: "sstp",
+		Mode:     ModeDirect,
+		Ports:    []RelayPort{{Proto: "tcp", Port: port, Target: "10.0.0.1:443"}},
+	})
+	if len(got) != 1 {
+		t.Fatalf("want 1 probe, got %d", len(got))
+	}
+	// 老配置里残留的 target 在直连模式下必须被忽略
+	if want := "127.0.0.1:" + strconv.Itoa(port); got[0].Target != want {
+		t.Errorf("direct probe target = %q want %q", got[0].Target, want)
+	}
+}
+
+// GRE / ESP 没有端口，中继不了但能直连；SOCKS5 两条路都不通
+func TestCanDirectCoversGREProtocols(t *testing.T) {
+	for _, name := range []string{"pptp", "l2tp", "ipsec", "ikev2", "sstp"} {
+		p, ok := Lookup(name)
+		if !ok {
+			t.Fatalf("%s missing from protocol table", name)
+		}
+		if !CanDirect(p) {
+			t.Errorf("%s should be able to run directly: %s", name, directBlockReason(p))
+		}
+	}
+	if p, _ := Lookup("socks5"); CanDirect(p) {
+		t.Error("socks5 has no server-side listener and must not be direct-capable")
+	}
+}
+
+// 直连启用时 nps 一个端口都不能占：占了就和守护进程抢同一个号
+func TestSaveDirectDoesNotListen(t *testing.T) {
+	s := NewServiceStore(filepath.Join(t.TempDir(), servicesFileName))
+	defer Relay().StopAll()
+
+	port := freePort(t, "tcp")
+	if err := s.Save("pptp", []RelayPort{{Proto: "tcp", Port: port, Target: "127.0.0.1:1"}}, true, ModeDirect); err != nil {
+		t.Fatalf("save direct: %v", err)
+	}
+	if Relay().Enabled("pptp") {
+		t.Fatal("direct mode must not make nps listen")
+	}
+	if c, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(port), 500*time.Millisecond); err == nil {
+		_ = c.Close()
+		t.Fatal("port must stay free for the daemon")
+	}
+	got, ok := s.Get("pptp")
+	if !ok || !got.Enabled || NormalizeMode(got.Mode) != ModeDirect {
+		t.Fatalf("saved entry = %+v ok=%v", got, ok)
+	}
+	// 直连没有转发这一步，target 落盘后必须被清掉，否则页面上会显示一个假的转发地址
+	if got.Ports[0].Target != "" {
+		t.Errorf("direct mode should drop target, got %q", got.Ports[0].Target)
+	}
+}
+
+// 直连也躲不开「端口被 nps 自己占着」这个坑：那样守护进程根本绑不上
+func TestSaveDirectRejectsOwnPort(t *testing.T) {
+	s := NewServiceStore(filepath.Join(t.TempDir(), servicesFileName))
+	old := beego.AppConfig.String("https_proxy_port")
+	if err := beego.AppConfig.Set("https_proxy_port", "443"); err != nil {
+		t.Fatalf("set config: %v", err)
+	}
+	defer func() { _ = beego.AppConfig.Set("https_proxy_port", old) }()
+
+	err := s.Save("sstp", []RelayPort{{Proto: "tcp", Port: 443}}, true, ModeDirect)
+	if err == nil {
+		t.Fatal("443 collides with https_proxy_port and must be rejected in direct mode too")
+	}
+	if !strings.Contains(err.Error(), "https_proxy_port") {
+		t.Errorf("error should name the config key: %v", err)
+	}
+}
+
+// 重启后直连入口不能被 Restore 改成「已停用」，也不能去监听端口
+func TestRestoreKeepsDirectWithoutListening(t *testing.T) {
+	path := filepath.Join(t.TempDir(), servicesFileName)
+	port := freePort(t, "tcp")
+	body := `[{"protocol":"sstp","enabled":true,"mode":"direct","ports":[{"proto":"tcp","port":` +
+		strconv.Itoa(port) + `}],"updated_at":1}]`
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	s := NewServiceStore(path)
+	s.Restore()
+	defer Relay().StopAll()
+
+	if Relay().Enabled("sstp") {
+		t.Fatal("restore must not start a relay for a direct entry")
+	}
+	got, ok := s.Get("sstp")
+	if !ok || !got.Enabled {
+		t.Fatalf("direct entry should stay enabled: %+v ok=%v", got, ok)
+	}
+}
+
+// 直连的计划里不该出现隧道：建了只会和守护进程抢端口
+func TestBuildPlanDirectHasNoTunnels(t *testing.T) {
+	plan, err := BuildPlan(Request{
+		Protocol:   "sstp",
+		Mode:       ModeDirect,
+		PublicHost: "156.238.229.201",
+		Users:      []User{{Name: "alice", Password: "secret123"}},
+	})
+	if err != nil {
+		t.Fatalf("build plan: %v", err)
+	}
+	if len(plan.Tunnels) != 0 {
+		t.Fatalf("direct plan must not contain tunnels: %+v", plan.Tunnels)
+	}
+	if plan.Mode != ModeDirect || plan.Transport == TransportTunnel {
+		t.Errorf("direct plan should not claim tunnel transport: mode=%s transport=%s", plan.Mode, plan.Transport)
+	}
+	for _, step := range plan.Steps {
+		if strings.Contains(step, "在 nps 上建") {
+			t.Errorf("direct plan should not tell the user to create a tunnel: %q", step)
+		}
+	}
+	// 直连时 accel-pppd 自己听 443，不能又被写成中继的 10443
+	if len(plan.Files) == 0 || strings.Contains(plan.Files[0].Content, "10443") {
+		t.Errorf("direct accel config must not bind the relay port:\n%s", plan.Files[0].Content)
+	}
+}
+
+// 中继的计划保持原样：隧道清单 + bind 到中继目标
+func TestBuildPlanRelayKeepsTunnel(t *testing.T) {
+	plan, err := BuildPlan(Request{
+		Protocol:   "sstp",
+		Mode:       ModeRelay,
+		PublicHost: "vpn.example.com",
+		Target:     "127.0.0.1:10443",
+		Users:      []User{{Name: "alice", Password: "secret123"}},
+	})
+	if err != nil {
+		t.Fatalf("build plan: %v", err)
+	}
+	if len(plan.Tunnels) != 1 || plan.Tunnels[0].Port != 443 {
+		t.Fatalf("relay plan should contain the 443 tunnel: %+v", plan.Tunnels)
+	}
+	if !strings.Contains(plan.Files[0].Content, "bind=127.0.0.1:10443") {
+		t.Errorf("relay plan should bind the relay target:\n%s", plan.Files[0].Content)
+	}
+}

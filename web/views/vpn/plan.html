@@ -61,6 +61,15 @@
                             {{end}}
                         </div>
 
+                        <div class="form-group">
+                            <label class="control-label" langtag="word-vpnmode"></label>
+                            <select class="form-control" name="mode">
+                                <option value="direct" {{if eq true .form.Direct}}selected{{end}} langtag="word-vpnmodedirect"></option>
+                                <option value="relay" {{if not .form.Direct}}selected{{end}} langtag="word-vpnmoderelay"></option>
+                            </select>
+                            <span class="help-block small m-b-none" langtag="info-vpnmode"></span>
+                        </div>
+
                         <details class="ly-advanced">
                             <summary langtag="word-vpnadvanced"></summary>
                             <p class="small text-muted m-b-sm" langtag="info-vpnadvanced"></p>

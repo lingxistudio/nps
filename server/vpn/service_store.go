@@ -141,16 +141,33 @@ func checkOwnPorts(protocol string, ports []RelayPort) error {
 
 // Save 写入配置并立即生效。Enabled 为 false 时只停监听、保留配置。
 // 监听起不来就把配置回滚到磁盘上的旧值，页面不会显示成已启用。
-func (s *ServiceStore) Save(protocol string, ports []RelayPort, enabled bool) error {
+//
+// mode 决定数据面归谁：中继由 nps 监听公网端口（守护进程可以在别的机器上），
+// 直连则由守护进程自己占公网端口，nps 只做配置与状态，不碰数据面。
+func (s *ServiceStore) Save(protocol string, ports []RelayPort, enabled bool, mode string) error {
 	protocol = strings.ToLower(strings.TrimSpace(protocol))
+	mode = NormalizeMode(mode)
 	if p, ok := Lookup(protocol); !ok {
 		return errors.New("unsupported vpn protocol: " + protocol)
-	} else if enabled && !CanRelay(p) {
-		return errors.New(relayBlockReason(p))
+	} else if enabled {
+		if mode == ModeDirect && !CanDirect(p) {
+			return errors.New(directBlockReason(p))
+		}
+		if mode == ModeRelay && !CanRelay(p) {
+			return errors.New(relayBlockReason(p))
+		}
 	}
 	if enabled {
+		// 直连时端口由守护进程绑，但撞上 nps 自己的端口一样会「页面显示已启用、
+		// 实际流量被 nps 的域名代理接管」，所以两种情况都要拦
 		if err := checkOwnPorts(protocol, ports); err != nil {
 			return err
+		}
+	}
+	if mode == ModeDirect {
+		// 直连时「转发到」没有意义：多留一个 target 只会让人以为还在中继
+		for i := range ports {
+			ports[i].Target = ""
 		}
 	}
 	s.mu.Lock()
@@ -160,10 +177,11 @@ func (s *ServiceStore) Save(protocol string, ports []RelayPort, enabled bool) er
 	svc := RelayService{
 		Protocol:  protocol,
 		Enabled:   enabled,
+		Mode:      mode,
 		Ports:     append([]RelayPort(nil), ports...),
 		UpdatedAt: time.Now().Unix(),
 	}
-	if enabled {
+	if enabled && mode == ModeRelay {
 		if err := Relay().Start(protocol, svc.Ports); err != nil {
 			return err
 		}
@@ -176,7 +194,7 @@ func (s *ServiceStore) Save(protocol string, ports []RelayPort, enabled bool) er
 	s.mu.Unlock()
 	if err := s.persist(); err != nil {
 		// 落盘失败要把内存与监听一起还原，否则重启后配置凭空消失
-		if enabled {
+		if enabled && mode == ModeRelay {
 			Relay().Stop(protocol)
 		}
 		s.mu.Lock()
@@ -188,7 +206,20 @@ func (s *ServiceStore) Save(protocol string, ports []RelayPort, enabled bool) er
 		s.mu.Unlock()
 		return err
 	}
+	if enabled && mode == ModeDirect {
+		logs.Info("vpn service %s is in direct mode: the daemon itself owns port(s) %s, nps does not relay it",
+			protocol, relayPortsText(svc.Ports))
+	}
 	return nil
+}
+
+// relayPortsText 把端口列表拼成 "443, 500" 这样的串，只给日志用
+func relayPortsText(ports []RelayPort) string {
+	parts := make([]string, 0, len(ports))
+	for _, p := range ports {
+		parts = append(parts, strconv.Itoa(p.Port))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // Remove 停掉监听并从表里删掉
@@ -218,6 +249,25 @@ func (s *ServiceStore) Restore() {
 			delete(s.services, svc.Protocol)
 			s.mu.Unlock()
 			dirty = true
+			continue
+		}
+		if NormalizeMode(svc.Mode) == ModeDirect {
+			// 直连模式 nps 不参与数据面，启动时唯一要做的是别留着升级前的中继监听
+			Relay().Stop(svc.Protocol)
+			if !CanDirect(p) {
+				logs.Warn("vpn services: %s cannot run in direct mode, disabling it: %s", svc.Protocol, directBlockReason(p))
+				svc.Enabled = false
+				svc.UpdatedAt = time.Now().Unix()
+				s.mu.Lock()
+				s.services[svc.Protocol] = svc
+				s.mu.Unlock()
+				dirty = true
+				continue
+			}
+			if err := checkOwnPorts(svc.Protocol, svc.Ports); err != nil {
+				// 守护进程绑不上被 nps 占着的端口，页面上会一直是「没在监听」
+				logs.Error("vpn services: %s is in direct mode but its port conflicts with nps: %v", svc.Protocol, err)
+			}
 			continue
 		}
 		if !CanRelay(p) {

@@ -162,44 +162,47 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/tunnels \
 Point the client at `server:1080` (`socks5h://` when the name must be resolved remotely); the exit is the intranet of the client the tunnel is bound to.
 
 ### VPN servers (SOCKS5 / PPTP / L2TP / IPsec / IKEv2 / SSTP)
-`nps` serves the VPN itself: flip a switch in the admin UI and it listens on the public port of this machine, handing traffic to the local accel-pppd. No npc, no tunnel — clients dial this server's public address. Only SSTP works this way: it is one TCP stream, so the daemon can bind any port and nps relays the bytes.
+`nps` serves the VPN itself. Two topologies, picked per protocol in the admin UI:
 
-For the others the daemon terminates the public port itself: IKEv2 / L2TP clients always dial UDP 500/4500, and PPTP / IPsec carry GRE / native ESP, so a user-space relay would rewrite the source address and break the handshake halfway through. Those protocols get a generated config plus steps instead of a switch — and nps refuses to enable them, with the reason spelled out per protocol.
+- **Direct (recommended)** — the daemon runs on this same server and owns the public port itself; nps never touches the data plane. The client IP is preserved and **all six protocols work**, PPTP (GRE) and native IPsec (ESP) included. No separate edge host is needed: this machine already holds the public address.
+- **Relay** — only for a daemon hiding behind another host's NAT. nps listens on the public port and forwards to `127.0.0.1:port+10000`. The price: the daemon sees `127.0.0.1` as every peer, and GRE / ESP has no port to forward, so relay is offered for SSTP only.
+
+For relay the daemon terminates the public port itself: IKEv2 / L2TP clients always dial UDP 500/4500, and PPTP / IPsec carry GRE / native ESP, so a user-space relay would rewrite the source address and break the handshake halfway through. Those protocols are refused in relay mode with the reason spelled out per protocol, and direct mode is what makes them work.
 
 `nps` still is not a VPN protocol stack — GRE and native ESP are neither TCP nor UDP, so user space never sees those packets — but "who listens and who terminates" is handled by the server instead of being delegated to you.
 
 #### Five minute quick start
 
-1. **Install the daemon**: accel-pppd (SSTP / L2TP) or strongSwan (IKEv2) on this host, listening on "public port + 10000" (443 → 10443) so it does not compete with nps for 443.
+1. **Install the daemon**: accel-pppd (SSTP / PPTP / L2TP) or strongSwan (IKEv2 / IPsec) on this server. It owns the public port; no second "edge" machine is needed.
 2. **Add an account**: **Tunnel management → VPN services → Accounts**, type a username and a password (8+ characters) and save.
-3. **Flip the switch**: open **Server-side VPN** and press *Enable* on SSTP. Port and target are pre-filled (`443` → `127.0.0.1:10443`), one row per port — edit either column to change it.
+3. **Flip the switch**: open **Server-side VPN**, pick topology **Direct (daemon on this host, recommended)**, keep the protocol's default port (443 for SSTP) and press *Enable*. nps will not take that port; it only records config and status. If it complains the port is used by nps itself (`https_proxy_port`), blank that key in `nps.conf` and restart.
 4. **Connect**: clients dial this server's public IP or domain. The certificate lives on the daemon and its SAN must contain the name clients use.
 
 Filled in for you: the pool (`192.168.100.0/24`), the pushed DNS (`1.1.1.1,8.8.8.8`) and the report URL/key (this admin address plus `api_key`). Open **Advanced options** to change them.
 
-#### Server-side relay vs. deployment plan
+#### Direct vs. relay
 
-- **Server-side VPN** tab: use it when the daemon runs on this machine. nps listens on the public port and forwards to `127.0.0.1:port+10000`. PPTP and native IPsec have no switch here because GRE / ESP has no port to relay.
-- **Deployment plan** tab: use it to generate the accel-pppd / strongSwan config and steps, or when the daemon lives on **another intranet host** — only then does an npc-carried tunnel land the traffic.
+- **Direct** (default in the UI): the daemon runs on this machine and owns the public port; nps only generates config, stores accounts, shows status and probes the backend. `pptp` and `ipsec` can only run this way.
+- **Relay**: for a daemon behind another host's NAT. nps listens on the public port and forwards to `127.0.0.1:port+10000`; only SSTP is relayable because GRE / ESP has no port and every peer would look like `127.0.0.1`.
 
 Admin entrance: **Tunnel management → VPN services**, five tabs:
 
 | Tab | Purpose |
 | --- | --- |
 | Overview | online clients, enabled accounts, session traffic, protocol matrix |
-| Server-side VPN | **switch each protocol on for this host**, see ports, connections and traffic |
+| Server-side VPN | pick topology, edit ports, enable/disable, see probe result, connections and traffic |
 | Accounts | add / disable / reset password / delete, scoped to a protocol if you want |
 | Online clients | who is connected, from where, which tunnel address, uptime, up/down |
 | Deployment plan | generate config and report script, or land on another intranet host |
 
-| Protocol | Data plane | Server-side relay | Server implementation |
+| Protocol | Data plane | Direct (recommended) | Relay |
 | --- | --- | --- | --- |
-| `socks5` | SOCKS5 / SOCKS4 / SOCKS4a (TCP) | terminated by `nps` itself | built in |
-| `sstp` | PPP over TLS (TCP 443) | listen 443 → `127.0.0.1:10443` | accel-pppd |
-| `ikev2` | IKE UDP 500 + ESP over UDP 4500 | listen 500 / 4500 and forward | strongSwan |
-| `l2tp` | L2TP UDP 1701 + IPsec NAT-T 4500 | listen 1701 / 500 / 4500 and forward | accel-pppd + strongSwan |
-| `pptp` | GRE (IP protocol 47) | control only, data cannot be relayed | accel-pppd on the edge host |
-| `ipsec` | native ESP (IP protocol 50) | cannot be relayed | strongSwan on the edge host |
+| `socks5` | SOCKS5 / SOCKS4 / SOCKS4a (TCP) | terminated by `nps` itself via a `socks5` tunnel | same |
+| `sstp` | PPP over TLS (TCP 443) | accel-pppd binds 443 itself | listen 443 → `127.0.0.1:10443` |
+| `ikev2` | IKE UDP 500 + ESP over UDP 4500 | strongSwan binds 500 / 4500 | unsupported: 500 and 4500 land on two sockets |
+| `l2tp` | L2TP UDP 1701 + IPsec NAT-T 4500 | accel-pppd on 1701, strongSwan on 500 / 4500 | unsupported (same reason) |
+| `pptp` | GRE (IP protocol 47) | accel-pppd on 1723 + kernel GRE | unsupported: GRE has no port |
+| `ipsec` | native ESP (IP protocol 50) | strongSwan + allow protocol 50 | unsupported: ESP has no port |
 
 Accounts live in `conf/vpn_accounts.json` (mode `0600`) and passwords never come back out: the page and the API only report "set", never the plaintext.
 

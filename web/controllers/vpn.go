@@ -91,9 +91,20 @@ type vpnServiceRow struct {
 	PortsText string
 	Ports     []vpn.RelayPort
 	PortRows  []vpnRelayPortRow
-	Relayable bool
+	// CanRelay / CanDirect 决定这一行能给哪几种拓扑；
+	// 两者都 false（目前只有 SOCKS5）时这一行没有启用表单，只给原因。
+	CanRelay  bool
+	CanDirect bool
+	HasMode   bool
+	Mode      string
+	Direct    bool
 	BlockKey  string
+	Enabled   bool
 	Running   bool
+	ProbeOK   bool
+	ProbeCode string
+	ProbeText string
+	ProbeAddr string
 	Conns     int64
 	RxBytes   int64
 	TxBytes   int64
@@ -116,6 +127,8 @@ type vpnAccountRow struct {
 // pool / dns 直接给默认值，部署页就不再需要用户先懂什么 CIDR。
 type vpnPlanForm struct {
 	Protocol   string
+	Mode       string
+	Direct     bool
 	PublicHost string
 	Target     string
 	Pool       string
@@ -234,13 +247,14 @@ func (s *VpnController) ServiceSave() {
 		return
 	}
 	protocol := strings.ToLower(strings.TrimSpace(s.GetString("protocol")))
+	mode := vpn.NormalizeMode(s.GetString("mode"))
 	enabled := s.GetString("enabled") == "1"
 	ports, err := parseRelayPorts(protocol, s.GetStrings("port"), s.GetStrings("target"), s.GetString("targets"))
 	if err != nil {
 		s.renderServices(err.Error(), false)
 		return
 	}
-	if err := vpn.GetServices().Save(protocol, ports, enabled); err != nil {
+	if err := vpn.GetServices().Save(protocol, ports, enabled, mode); err != nil {
 		s.renderServices(err.Error(), false)
 		return
 	}
@@ -359,14 +373,19 @@ func (s *VpnController) renderServices(errMsg string, saved bool) {
 	seen := make(map[string]bool, len(saved_))
 	for _, svc := range saved_ {
 		seen[svc.Protocol] = true
-		rows = append(rows, s.serviceRow(svc.Protocol, svc.Ports, svc.Enabled && running[svc.Protocol]))
+		rows = append(rows, s.serviceRow(svc, svc.Enabled && running[svc.Protocol]))
 	}
-	// 协议表里的其它协议也列出来，带「未启用」与默认端口，方便一眼看全
+	// 协议表里的其它协议也列出来。默认给直连：nps 与守护进程同机是绝大多数部署，
+	// 也是唯一能让 PPTP / IKEv2 跑起来的拓扑，不该让用户先去理解「中继」再改回来。
 	for _, p := range vpn.Protocols() {
 		if seen[p.Name] {
 			continue
 		}
-		rows = append(rows, s.serviceRow(p.Name, vpn.RelayPorts(p), false))
+		rows = append(rows, s.serviceRow(vpn.RelayService{
+			Protocol: p.Name,
+			Mode:     vpn.ModeDirect,
+			Ports:    vpn.DirectPorts(p),
+		}, false))
 	}
 	s.Data["services"] = rows
 	s.Data["err"] = errMsg
@@ -374,33 +393,81 @@ func (s *VpnController) renderServices(errMsg string, saved bool) {
 	s.display("vpn/services")
 }
 
-// serviceRow 把协议能力、默认端口、运行状态合成一行，模板只读这些字段
-func (s *VpnController) serviceRow(protocol string, ports []vpn.RelayPort, running bool) vpnServiceRow {
-	p, _ := vpn.Lookup(protocol)
-	conns, rx, tx := vpn.Relay().Totals(protocol)
-	rows := make([]vpnRelayPortRow, 0, len(ports))
-	for _, port := range ports {
-		rows = append(rows, vpnRelayPortRow{Port: port.Port, Target: port.Target})
+// serviceRow 把协议能力、端口、运行状态与后端探测合成一行，模板只读这些字段
+func (s *VpnController) serviceRow(svc vpn.RelayService, running bool) vpnServiceRow {
+	p, _ := vpn.Lookup(svc.Protocol)
+	conns, rx, tx := vpn.Relay().Totals(svc.Protocol)
+	mode := vpn.NormalizeMode(svc.Mode)
+	direct := mode == vpn.ModeDirect
+	rows := make([]vpnRelayPortRow, 0, len(svc.Ports))
+	for _, port := range svc.Ports {
+		target := port.Target
+		if direct {
+			// 直连没有转发这一步，把 target 留着只会让人以为还在中继
+			target = ""
+		}
+		rows = append(rows, vpnRelayPortRow{Port: port.Port, Target: target})
 	}
-	return vpnServiceRow{
-		Protocol:  protocol,
+	row := vpnServiceRow{
+		Protocol:  svc.Protocol,
 		TitleKey:  p.TitleKey,
 		Title:     p.Title,
 		SceneKey:  p.SceneKey,
 		Scene:     p.Scene,
 		Backend:   p.Backend,
 		PortsText: portsText(p.Ports),
-		Ports:     ports,
+		Ports:     svc.Ports,
 		PortRows:  rows,
-		Relayable: vpn.CanRelay(p),
-		// 每个协议不能中继的原因不一样（GRE / 固定端口 / 没有服务端监听），
+		CanRelay:  vpn.CanRelay(p),
+		CanDirect: vpn.CanDirect(p),
+		Mode:      mode,
+		Direct:    direct,
+		// 每个协议不能走某条路的原因不一样（GRE / 固定端口 / 没有服务端监听），
 		// 页面按协议取对应那条说明，不要一句「不支持」打发
-		BlockKey: "info-vpnedge" + protocol,
+		BlockKey: "info-vpnedge" + svc.Protocol,
+		Enabled:  svc.Enabled,
 		Running:  running,
 		Conns:    conns,
 		RxBytes:  rx,
 		TxBytes:  tx,
 	}
+	row.HasMode = row.CanRelay && row.CanDirect
+	// 只探测已启用的入口：没启用的协议没必要每次渲染都去拨号
+	if svc.Enabled {
+		applyProbe(&row, vpn.ProbeEntry(svc))
+	}
+	return row
+}
+
+// applyProbe 把多端口探测的结果压成一行展示。
+// 只要有一条不通就算不通——IKEv2 只开了 500 没开 4500 时，客户端同样是连不上。
+func applyProbe(row *vpnServiceRow, probes []vpn.ProbeResult) {
+	if len(probes) == 0 {
+		return
+	}
+	ok := true
+	code := ""
+	details := make([]string, 0, len(probes))
+	addrs := make([]string, 0, len(probes))
+	for _, p := range probes {
+		addrs = append(addrs, p.Target)
+		if !p.OK {
+			ok = false
+			if code == "" {
+				code = p.Code
+			}
+		}
+		if p.Detail != "" {
+			details = append(details, p.Detail)
+		}
+	}
+	row.ProbeOK = ok
+	row.ProbeCode = code
+	if ok {
+		row.ProbeCode = vpn.ProbeOK
+	}
+	row.ProbeAddr = strings.Join(addrs, ", ")
+	row.ProbeText = strings.Join(details, " / ")
 }
 
 // Clients 是在线客户端页。表格由页面里的 JS 定时拉 /vpn/sessions 填充，
@@ -470,6 +537,7 @@ func (s *VpnController) Plan() {
 	}
 	plan, err := vpn.BuildPlan(vpn.Request{
 		Protocol:   protocol,
+		Mode:       form.Mode,
 		PublicHost: form.PublicHost,
 		Target:     form.Target,
 		Pool:       form.Pool,
@@ -497,9 +565,13 @@ func (s *VpnController) Plan() {
 
 	if s.GetString("do") == "create" {
 		view := vpnCreateView{}
-		if plan.Transport != vpn.TransportTunnel {
-			view.Err = "该协议的数据面是 GRE / 原生 ESP，隧道载不动它：服务端直接装在边界机上即可，不需要建隧道"
-		} else {
+		switch {
+		case form.Direct:
+			// 直连时公网端口归守护进程，再建一条隧道只会两边抢同一个端口
+			view.Err = "直连模式下没有隧道可建：公网端口由守护进程自己占用，再建隧道会和它抢端口"
+		case plan.Transport != vpn.TransportTunnel:
+			view.Err = "该协议的数据面是 GRE / 原生 ESP，隧道载不动它：把守护进程装在这台服务器上（直连模式）即可"
+		default:
 			view.Results, view.Err = s.createTunnels(plan.Tunnels, clientId)
 			for _, r := range view.Results {
 				switch r.State {
@@ -522,6 +594,7 @@ func (s *VpnController) Plan() {
 func (s *VpnController) planForm() (vpnPlanForm, string, string) {
 	form := vpnPlanForm{
 		Protocol:  defaultVpnProtocol,
+		Mode:      vpn.ModeDirect,
 		Pool:      vpn.DefaultPool,
 		DNS:       vpn.DefaultDNS,
 		ReportURL: s.defaultReportURL(),
@@ -530,6 +603,7 @@ func (s *VpnController) planForm() (vpnPlanForm, string, string) {
 	if s.Ctx.Request.Method == http.MethodPost {
 		form = vpnPlanForm{
 			Protocol:   strings.ToLower(strings.TrimSpace(s.GetString("protocol"))),
+			Mode:       vpn.NormalizeMode(s.GetString("mode")),
 			PublicHost: strings.TrimSpace(s.GetString("public_host")),
 			Target:     strings.TrimSpace(s.GetString("target")),
 			Pool:       strings.TrimSpace(s.GetString("pool")),
@@ -560,6 +634,8 @@ func (s *VpnController) planForm() (vpnPlanForm, string, string) {
 			reportKey, reportSource = key, "config"
 		}
 	}
+	form.Mode = vpn.NormalizeMode(form.Mode)
+	form.Direct = form.Mode == vpn.ModeDirect
 	return form, reportKey, reportSource
 }
 

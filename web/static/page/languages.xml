@@ -1508,12 +1508,64 @@
 		<en-US>Saved and applied.</en-US>
 	</lang>
 	<lang id="info-vpnservicesintro">
-		<zh-CN>这里的开关让 nps 自己在服务端监听公网端口，把流量转给本机（或你填的地址）上的 VPN 守护进程。不需要 npc，也不需要建隧道：启用后客户端直接连这台服务器的公网地址即可。</zh-CN>
-		<en-US>These switches make nps listen on the public port itself and forward the traffic to the VPN daemon on this host (or the address you type). No npc and no tunnel involved: once enabled, clients dial this server's public address directly.</en-US>
+		<zh-CN>VPN 由服务端提供，不需要 npc，也不需要建隧道。nps 与守护进程在同一台服务器上时选「直连」：守护进程自己占公网端口，客户端 IP 保留，六个协议都能跑，不需要额外的边界机。</zh-CN>
+		<en-US>VPN is served here: no npc and no tunnel needed. When nps and the daemon share one server pick "Direct": the daemon owns the public port, the client IP is preserved, all six protocols work, and no extra edge host is required.</en-US>
 	</lang>
 	<lang id="info-vpnservicetarget">
 		<zh-CN>左边一行一个公网端口，右边填它要转发到的本机地址。默认目标端口是公网端口 +10000，这样守护进程不必去抢 443；要改端口直接改左边的数字。</zh-CN>
 		<en-US>One public port per row on the left, the local address it forwards to on the right. The default target is offset by 10000 so the daemon does not compete for the public port; edit the number on the left to listen elsewhere.</en-US>
+	</lang>
+	<lang id="info-vpnservicedirect">
+		<zh-CN>直连：公网端口由守护进程自己占用，右边「转发到」不用填（填了也会被忽略）。pptp / ipsec 只能这样跑。</zh-CN>
+		<en-US>Direct: the daemon itself owns the public port, so the "Forward to" column is not used (anything you type is ignored). pptp and ipsec can only run this way.</en-US>
+	</lang>
+	<lang id="word-vpnmode">
+		<zh-CN>拓扑</zh-CN>
+		<en-US>Topology</en-US>
+	</lang>
+	<lang id="word-vpnmodedirect">
+		<zh-CN>直连（守护进程与 nps 同机，推荐）</zh-CN>
+		<en-US>Direct (daemon on this host, recommended)</en-US>
+	</lang>
+	<lang id="word-vpnmoderelay">
+		<zh-CN>中继（守护进程在另一台机器上）</zh-CN>
+		<en-US>Relay (daemon on another host)</en-US>
+	</lang>
+	<lang id="info-vpnmode">
+		<zh-CN>直连：守护进程装在这台服务器上，自己占用公网端口，客户端 IP 保留，六个协议都能跑，不需要额外的边界机。中继：守护进程藏在另一台机器的 NAT 后面，由 nps 转发字节流，代价是守护进程看到的来源一律是 127.0.0.1，且 GRE / ESP 转不了。</zh-CN>
+		<en-US>Direct: the daemon runs on this server and owns the public port, so the client IP is preserved and all six protocols work without an extra edge host. Relay: the daemon hides behind another host's NAT and nps forwards the byte stream, at the cost of erasing the client address and being unable to carry GRE or ESP.</en-US>
+	</lang>
+	<lang id="word-vpnprobe">
+		<zh-CN>后端探测</zh-CN>
+		<en-US>Backend probe</en-US>
+	</lang>
+	<lang id="word-vpnservicenolisten">
+		<zh-CN>已启用但没在监听</zh-CN>
+		<en-US>Enabled but not listening</en-US>
+	</lang>
+	<lang id="info-vpnprobeok">
+		<zh-CN>：有进程在监听。</zh-CN>
+		<en-US>: something is listening.</en-US>
+	</lang>
+	<lang id="info-vpnproberefused">
+		<zh-CN>：连接被拒绝，这个端口上没有进程在监听。守护进程没启动，或它绑在了别的端口。</zh-CN>
+		<en-US>: connection refused, nothing is listening on this port. The daemon is not running, or it bound another port.</en-US>
+	</lang>
+	<lang id="info-vpnprobetimeout">
+		<zh-CN>：连接超时，目标不可达或被防火墙丢包。</zh-CN>
+		<en-US>: connection timed out, the target is unreachable or packets are dropped by a firewall.</en-US>
+	</lang>
+	<lang id="info-vpnprobeudp">
+		<zh-CN>：UDP 没有握手，nps 探不出来，请到那台机器上用提示里的 ss 命令确认。</zh-CN>
+		<en-US>: UDP has no handshake, so nps cannot probe it. Run the ss command shown above on that host to confirm.</en-US>
+	</lang>
+	<lang id="info-vpnprobebad">
+		<zh-CN>：没填地址，无法探测。</zh-CN>
+		<en-US>: no address to probe.</en-US>
+	</lang>
+	<lang id="info-vpnprobeerror">
+		<zh-CN>：探测失败，详情见上面的原始报错。</zh-CN>
+		<en-US>: probe failed, see the raw error above.</en-US>
 	</lang>
 	<lang id="info-vpnserviceedge">
 		<zh-CN>数据面是 GRE / 原生 ESP，没有端口，用户态转发不了；请把 accel-pppd 或 strongSwan 直接装在公网边界机上。</zh-CN>

@@ -1,4 +1,4 @@
-﻿﻿<div class="wrapper wrapper-content animated fadeInRight">
+﻿﻿﻿﻿<div class="wrapper wrapper-content animated fadeInRight">
     {{template "vpn/nav.html" .}}
 
     <div class="row">
@@ -36,20 +36,36 @@
                                 <div class="small text-muted" langtag="{{.SceneKey}}">{{.Scene}}</div>
                             </td>
                             <td>
-                                {{if eq true .Running}}
-                                <span class="label label-primary" langtag="word-vpnserviceon"></span>
-                                {{else if eq true .Relayable}}
+                                {{if not .Enabled}}
                                 <span class="label label-default" langtag="word-vpnserviceoff"></span>
+                                {{else if eq true .Direct}}
+                                    {{if eq true .ProbeOK}}
+                                    <span class="label label-primary" langtag="word-vpnserviceon"></span>
+                                    {{else}}
+                                    <span class="label label-warning" langtag="word-vpnservicenolisten"></span>
+                                    {{end}}
                                 {{else}}
-                                <span class="label label-warning" langtag="word-vpnserviceedge"></span>
+                                    {{if eq true .Running}}
+                                    <span class="label label-primary" langtag="word-vpnserviceon"></span>
+                                    {{else}}
+                                    <span class="label label-warning" langtag="word-vpnservicenolisten"></span>
+                                    {{end}}
                                 {{end}}
                             </td>
                             <td><code>{{.PortsText}}</code></td>
                             <td>
-                                {{if eq true .Relayable}}
+                                {{if or .CanRelay .CanDirect}}
                                 <form method="post" action="{{$.web_base_url}}/vpn/service/save" class="form-inline">
                                     <input type="hidden" name="protocol" value="{{.Protocol}}">
-                                    <input type="hidden" name="enabled" value="{{if eq true .Running}}0{{else}}1{{end}}">
+                                    <input type="hidden" name="enabled" value="{{if eq true .Enabled}}0{{else}}1{{end}}">
+                                    {{if eq true .HasMode}}
+                                    <select name="mode" class="form-control input-sm" style="width:auto">
+                                        <option value="direct" {{if eq true .Direct}}selected{{end}} langtag="word-vpnmodedirect"></option>
+                                        <option value="relay" {{if not .Direct}}selected{{end}} langtag="word-vpnmoderelay"></option>
+                                    </select>
+                                    {{else}}
+                                    <input type="hidden" name="mode" value="{{.Mode}}">
+                                    {{end}}
                                     <table class="table table-condensed m-b-xs" style="width:auto">
                                         <tbody>
                                         {{range .PortRows}}
@@ -68,7 +84,7 @@
                                         {{end}}
                                         </tbody>
                                     </table>
-                                    {{if eq true .Running}}
+                                    {{if eq true .Enabled}}
                                     <button class="btn btn-white btn-xs" type="submit"
                                             langtag="word-vpnservicestop"></button>
                                     {{else}}
@@ -76,20 +92,31 @@
                                             langtag="word-vpnservicestart"></button>
                                     {{end}}
                                 </form>
+                                {{if eq true .Direct}}
+                                <div class="small text-muted m-t-xs" langtag="info-vpnservicedirect"></div>
+                                {{else}}
                                 <div class="small text-muted m-t-xs" langtag="info-vpnservicetarget"></div>
+                                {{end}}
+                                {{if eq true .Enabled}}
+                                <div class="small m-t-xs {{if eq true .ProbeOK}}text-muted{{else}}text-danger{{end}}">
+                                    <span langtag="word-vpnprobe"></span>
+                                    <code>{{.ProbeAddr}}</code>
+                                    <span langtag="info-vpnprobe{{.ProbeCode}}"></span>
+                                </div>
+                                {{end}}
                                 {{else}}
                                 <span class="small text-muted" langtag="{{.BlockKey}}"></span>
                                 {{end}}
                             </td>
                             <td class="small">
-                                {{if eq true .Relayable}}
+                                {{if or .CanRelay .CanDirect}}
                                 <span langtag="word-vpnconns"></span> {{.Conns}} /
                                 <span langtag="word-vpnrx"></span> {{.RxBytes}}B /
                                 <span langtag="word-vpntx"></span> {{.TxBytes}}B
                                 {{else}}<span class="text-muted">n/a</span>{{end}}
                             </td>
                             <td>
-                                {{if eq true .Running}}
+                                {{if eq true .Enabled}}
                                 <form method="post" action="{{$.web_base_url}}/vpn/service/remove">
                                     <input type="hidden" name="protocol" value="{{.Protocol}}">
                                     <button class="btn btn-danger btn-xs" type="submit"
