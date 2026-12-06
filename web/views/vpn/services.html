@@ -1,4 +1,4 @@
-﻿<div class="wrapper wrapper-content animated fadeInRight">
+﻿﻿<div class="wrapper wrapper-content animated fadeInRight">
     {{template "vpn/nav.html" .}}
 
     <div class="row">
@@ -78,7 +78,7 @@
                                 </form>
                                 <div class="small text-muted m-t-xs" langtag="info-vpnservicetarget"></div>
                                 {{else}}
-                                <span class="small text-muted" langtag="info-vpnserviceedge"></span>
+                                <span class="small text-muted" langtag="{{.BlockKey}}"></span>
                                 {{end}}
                             </td>
                             <td class="small">

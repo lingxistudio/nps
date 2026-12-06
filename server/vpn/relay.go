@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -180,14 +181,14 @@ func (m *relayManager) Start(protocol string, ports []RelayPort) error {
 			l.tcp, err = net.Listen("tcp", ":"+strconv.Itoa(p.Port))
 			if err != nil {
 				m.closeAll(started)
-				return fmt.Errorf("%s 的端口 %d 监听失败（%v）：这个端口可能已被其它程序占用，改成别的端口再试", protocol, p.Port, err)
+				return listenFailHint(protocol, proto, p.Port, err)
 			}
 			go m.serveTCP(protocol, l)
 		case "udp":
 			l.udp, err = net.ListenUDP("udp", &net.UDPAddr{Port: p.Port})
 			if err != nil {
 				m.closeAll(started)
-				return fmt.Errorf("%s 的端口 %d 监听失败（%v）：这个端口可能已被其它程序占用，改成别的端口再试", protocol, p.Port, err)
+				return listenFailHint(protocol, proto, p.Port, err)
 			}
 			go m.serveUDP(protocol, l)
 		default:
@@ -232,6 +233,43 @@ func (m *relayManager) closeAll(ls []*relayListener) {
 	for _, l := range ls {
 		l.close()
 	}
+}
+
+// listenFailHint 把「端口绑不上」翻译成能照做的一句话。
+//
+// 500/4500（IKE）与 1723（PPTP 控制连接）是协议写死的端口，客户端只会连这几个号，
+// 说「改成别的端口再试」会把人带偏：改了之后客户端根本连不到。这类端口撞车的真实
+// 原因通常是本机已经有 IKE 服务在跑（Linux 的 strongSwan charon、Windows 的 IKEEXT），
+// 而正确做法是让守护进程自己绑这些端口，nps 不要再抢。
+func listenFailHint(protocol, proto string, port int, err error) error {
+	fixed := ""
+	switch {
+	case proto == "udp" && (port == 500 || port == 4500):
+		fixed = "500/4500 是 IKE 的固定端口，客户端只连这两个号，改成别的端口没有用。" +
+			"本机多半已经在跑 IKE 服务（Linux 的 strongSwan charon、Windows 自带的 IKEEXT），" +
+			"正确做法是让 strongSwan 自己绑 500/4500，nps 只负责放行这两个端口，不要开这个入口"
+	case proto == "tcp" && port == 1723:
+		fixed = "1723 是 PPTP 的控制端口，客户端只认它，改成别的端口没有用。" +
+			"请让 accel-pppd 自己监听公网 1723，nps 不要开这个入口"
+	}
+	if fixed != "" {
+		return fmt.Errorf("%s 的 %s/%d 监听失败（%v）。%s。查占用：%s",
+			protocol, proto, port, err, fixed, portCheckHint(proto, port))
+	}
+	return fmt.Errorf("%s 的 %s/%d 监听失败（%v）：这个端口可能已被其它程序占用，改成别的端口再试。查占用：%s",
+		protocol, proto, port, err, portCheckHint(proto, port))
+}
+
+// portCheckHint 给出当前系统上查「谁占着这个端口」的命令
+func portCheckHint(proto string, port int) string {
+	if runtime.GOOS == "windows" {
+		return fmt.Sprintf("netstat -ano -p %s | findstr :%d，再按 PID 查是哪个进程", proto, port)
+	}
+	flag := "lnt"
+	if proto == "udp" {
+		flag = "lnu"
+	}
+	return fmt.Sprintf("ss -%sp | grep :%d", flag, port)
 }
 
 func (m *relayManager) serveTCP(protocol string, l *relayListener) {
@@ -455,18 +493,31 @@ func RelayPorts(p Protocol) []RelayPort {
 	return out
 }
 
-// CanRelay 判断某协议能否由服务端直通：数据面必须全部是 TCP/UDP。
-// 不能只看「有没有端口」——PPTP 有控制端口 1723，但数据面 GRE 没有端口，
-// 用 net.Listen 根本收不到那些报文，开了也连不通。
-func CanRelay(p Protocol) bool {
-	ports := RelayPorts(p)
-	if len(ports) == 0 {
-		return false
+// CanRelay 判断某协议能否由 nps 在服务端中继。能中继的条件很窄：
+// 数据面必须是单一 TCP/UDP 流，且守护进程能听在任意端口上。
+//
+// 逐条排掉的原因（写在这里，免得以后又被“加个开关”骗一次）：
+//   - PPTP：数据面是 GRE（IP 协议 47），net.Listen 收不到；
+//   - IPsec / IKEv2 / L2TP：客户端固定连 UDP 500/4500，中继会把源地址改成 127.0.0.1，
+//     而且 500 与 4500 各自是一条独立的中继 socket，charon 看到的是两个不同对端，
+//     表现成「协商进行到一半就断」，客户端只说“VPN 隧道失败”；
+//   - SOCKS5：那是 npc 侧提供的隧道 mode，服务端没有对应监听。
+//
+// 剩下的 SSTP 是单个 TCP 流，TLS 在守护进程上终结，端口对客户端可见、可改，才能中继。
+func CanRelay(p Protocol) bool { return relayBlockReason(p) == "" }
+
+// relayBlockReason 说明某协议为什么不能中继。页面上必须给出具体原因，
+// 只说「不支持」的话，用户会以为是 bug，反复点启用。
+func relayBlockReason(p Protocol) string {
+	switch p.Name {
+	case "sstp":
+		return ""
+	case "pptp":
+		return p.Title + " 的数据面是 GRE（IP 协议 47，没有端口），nps 用 net.Listen 收不到这些报文。请让 accel-pppd 直接监听公网 1723 并放行协议 47"
+	case "ipsec", "ikev2", "l2tp":
+		return p.Title + " 的客户端固定连 UDP 500/4500。中继会把源地址改成本机，500 与 4500 还是两条独立的中继 socket，守护进程会当成两个不同对端，协商到一半就断。请让 strongSwan 直接监听公网 500/4500，不要开中继"
+	case "socks5":
+		return "SOCKS5 是隧道的 mode，出口由 npc 侧提供，服务端没有可中继的监听"
 	}
-	for _, port := range p.Ports {
-		if port.Port == 0 {
-			return false
-		}
-	}
-	return true
+	return p.Title + " 的数据面无法用 TCP/UDP 中继"
 }

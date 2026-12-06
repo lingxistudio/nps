@@ -10,6 +10,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -58,9 +60,10 @@ func TestDefaultTargetOffset(t *testing.T) {
 	}
 }
 
-// GRE / ESP 没有端口，不能生成监听规则；SSTP 有，必须能
+// 只有 SSTP 能中继：GRE（PPTP）、固定端口的 IPsec/IKEv2/L2TP、以及没有服务端监听的
+// SOCKS5 都不行。这里逐个锁死，否则以后又会被“给它加个开关”骗一次。
 func TestCanRelay(t *testing.T) {
-	cases := map[string]bool{"sstp": true, "ikev2": true, "l2tp": true, "pptp": false, "ipsec": false, "socks5": true}
+	cases := map[string]bool{"sstp": true, "ikev2": false, "l2tp": false, "pptp": false, "ipsec": false, "socks5": false}
 	for name, want := range cases {
 		p, ok := Lookup(name)
 		if !ok {
@@ -68,6 +71,10 @@ func TestCanRelay(t *testing.T) {
 		}
 		if got := CanRelay(p); got != want {
 			t.Errorf("%s: CanRelay=%v want %v", name, got, want)
+		}
+		if !want && relayBlockReason(p) == "" {
+			// 页面与 Save 都靠这句解释“为什么点不动”，空字符串会让用户以为坏了
+			t.Errorf("%s: 不能中继但没有给出原因", name)
 		}
 	}
 	if ports := RelayPorts(mustLookup(t, "pptp")); len(ports) != 1 || ports[0].Port != 1723 {
@@ -506,13 +513,26 @@ func TestServiceStoreToggleAndReload(t *testing.T) {
 	Relay().StopAll()
 }
 
-// PPTP / IPsec 不允许在服务端启用：没有端口可转发，硬开只会骗人
+// 只有 SSTP 能由 nps 在服务端中继。其余协议在 Save 阶段就要拒绝，
+// 并且要把原因说清（GRE 没有端口 / IKE 固定 500-4500 / 没有服务端监听），
+// 只说「不支持」的话，用户会以为是 bug，反复去点启用。
 func TestServiceStoreRejectsEdgeOnly(t *testing.T) {
 	s := NewServiceStore(filepath.Join(t.TempDir(), servicesFileName))
-	for _, name := range []string{"pptp", "ipsec"} {
-		if err := s.Save(name, nil, true); err == nil {
+	for _, name := range []string{"pptp", "ipsec", "ikev2", "l2tp", "socks5"} {
+		err := s.Save(name, nil, true)
+		if err == nil {
 			t.Fatalf("%s should be rejected", name)
 		}
+		if _, ok := s.Get(name); ok {
+			t.Fatalf("%s must not be saved after rejection", name)
+		}
+		p, _ := Lookup(name)
+		if err.Error() != relayBlockReason(p) {
+			t.Errorf("%s: rejection should be the block reason, got %q", name, err.Error())
+		}
+	}
+	if ikev2, _ := Lookup("ikev2"); !strings.Contains(relayBlockReason(ikev2), "500") {
+		t.Errorf("ikev2 reason should name the fixed ports: %s", relayBlockReason(ikev2))
 	}
 }
 
@@ -557,5 +577,70 @@ func TestServiceStoreReadsBOM(t *testing.T) {
 	got, ok := NewServiceStore(path).Get("ikev2")
 	if !ok || len(got.Ports) != 1 || got.Ports[0].Port != 500 {
 		t.Fatalf("BOM-prefixed file should still load: %+v ok=%v", got, ok)
+	}
+}
+
+// 0.36.0 时 IKEv2 这类协议还能点「启用」，升级后 vpn_services.json 里会留着
+// enabled=true。Restore 必须跳过它们并把配置改成 disabled：不这么做的话，
+// 每次启动都去抢 UDP 500（本机 IKE 服务占着）并报 bind 失败，页面还显示「已启用」。
+func TestRestoreDisablesUnrelayable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), servicesFileName)
+	sstpPort := freePort(t, "tcp")
+	list := []RelayService{
+		{Protocol: "ikev2", Enabled: true, UpdatedAt: 1, Ports: []RelayPort{
+			{Proto: "udp", Port: 500, Target: "127.0.0.1:10500"},
+			{Proto: "udp", Port: 4500, Target: "127.0.0.1:14500"},
+		}},
+		{Protocol: "sstp", Enabled: true, UpdatedAt: 1, Ports: []RelayPort{
+			{Proto: "tcp", Port: sstpPort, Target: "127.0.0.1:9"},
+		}},
+	}
+	data, err := json.Marshal(list)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	s := NewServiceStore(path)
+	s.Restore()
+	defer Relay().StopAll()
+
+	if Relay().Enabled("ikev2") {
+		t.Fatal("ikev2 must not be relayed by nps")
+	}
+	got, ok := s.Get("ikev2")
+	if !ok || got.Enabled {
+		t.Fatalf("ikev2 should be disabled after restore: %+v ok=%v", got, ok)
+	}
+	// 状态要落盘，否则下次启动会再报一遍同样的错
+	if reloaded, ok := NewServiceStore(path).Get("ikev2"); !ok || reloaded.Enabled {
+		t.Fatalf("disabled state must be persisted: %+v ok=%v", reloaded, ok)
+	}
+	if !Relay().Enabled("sstp") {
+		t.Fatal("sstp is relayable and should still be restored")
+	}
+}
+
+// 500/4500（IKE）与 1723（PPTP）是协议写死的端口：说「改成别的端口再试」
+// 会让人改成 1500 然后客户端根本连不上。提示必须直接说清该怎么做。
+func TestListenFailHintFixedPorts(t *testing.T) {
+	bindErr := errors.New("listen udp :500: bind: address already in use")
+	msg := listenFailHint("ikev2", "udp", 500, bindErr).Error()
+	for _, want := range []string{"500", "固定端口", "strongSwan"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("hint for udp/500 should mention %q: %s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "改成别的端口再试") {
+		t.Errorf("fixed port must not suggest changing the port: %s", msg)
+	}
+
+	other := listenFailHint("sstp", "tcp", 8443, errors.New("listen tcp :8443: bind: address already in use")).Error()
+	for _, want := range []string{"8443", "改成别的端口再试"} {
+		if !strings.Contains(other, want) {
+			t.Errorf("hint for a free-form port should mention %q: %s", want, other)
+		}
 	}
 }

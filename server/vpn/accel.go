@@ -14,8 +14,12 @@ type certPair struct {
 // accelConf 生成 accel-pppd 的配置文本（PPTP / L2TP / SSTP）。
 // accel-pppd 负责 PPP 与 MPPE/认证，IPsec 那部分另由 strongSwan 承担，
 // 因此这里不会出现任何 IPsec 参数。
+// bind 是 accel-pppd 该监听的地址，空串表示让它用协议默认端口。
+// 走 nps 服务端直通时必须写成中继的转发目标（127.0.0.1:公网端口+10000）：
+// accel-pppd 默认去抢 443，而 443 已经被 nps 占着，中继把流量转到 10443 时
+// 那里没有任何进程应答，客户端只看到「尝试的 VPN 隧道失败」这种没信息量的报错。
 // accounting 为 true 时把会话上报脚本挂到 [ppp] 段，后台才能看到在线客户端与流量。
-func accelConf(p Protocol, pool poolSpec, dns []string, users []User, cert certPair, accounting bool) string {
+func accelConf(p Protocol, pool poolSpec, dns []string, users []User, cert certPair, bind string, accounting bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# 由 nps 生成：%s 服务端配置，建议落到 /etc/accel-ppp.conf\n", p.Title)
 	fmt.Fprintf(&b, "# PPP 的 MTU/MRU 留 1400，给 GRE/UDP/TLS 封装留出余量，改小会让部分客户端协商失败\n\n")
@@ -53,10 +57,18 @@ func accelConf(p Protocol, pool poolSpec, dns []string, users []User, cert certP
 	}
 	b.WriteString("\n")
 
+	// 只有「由 nps 中继到本机守护进程」时才写 bind；边界机自建（PPTP / L2TP）
+	// 让守护进程用协议默认端口，把它绑到回环上会变成只有本机能连
+	writeBind := func() {
+		if bind != "" {
+			fmt.Fprintf(&b, "bind=%s\n", bind)
+		}
+	}
 	switch p.Name {
 	case "pptp":
 		b.WriteString("[pptp]\n")
 		b.WriteString("verbose=0\n")
+		writeBind()
 		b.WriteString("ip-pool=pool1\n")
 		// GRE 的关键点：客户端侧的 NAT 表不认协议 47，nat-table-aging-time 要足够长，
 		// 否则空闲一会儿 GRE 映射就被老化掉，表现为「能连上、过一阵断流」
@@ -65,10 +77,12 @@ func accelConf(p Protocol, pool poolSpec, dns []string, users []User, cert certP
 	case "l2tp":
 		b.WriteString("[l2tp]\n")
 		b.WriteString("verbose=0\n")
+		writeBind()
 		b.WriteString("ip-pool=pool1\n\n")
 	case "sstp":
 		b.WriteString("[sstp]\n")
 		b.WriteString("verbose=0\n")
+		writeBind()
 		fmt.Fprintf(&b, "ssl-cert=%s\n", cert.CertFile)
 		fmt.Fprintf(&b, "ssl-key=%s\n", cert.KeyFile)
 		b.WriteString("ip-pool=pool1\n\n")

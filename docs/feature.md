@@ -926,6 +926,83 @@ inspinia 为「固定侧栏」和「窄屏抽屉」准备的那批规则全都�
   新建页 `?type=tcp` / `?type=udp` / 不带参数分别选中 TCP、UDP、TCP。
 - `node .codels/check-html.mjs` → `ALL_TEMPLATES_BALANCED`；`go build` / `go vet` / `go test` 见提交前记录。
 
+### 0.36.4：VPN 客户端报「尝试的 VPN 隧道失败」
+
+现场：在服务端启用 SSTP（443 → 127.0.0.1:10443）后，Windows 客户端拨号一律失败，
+提示「尝试的 VPN 隧道失败」，日志里没有任何可用信息。查出两个各自独立的原因，
+第二个还说明「服务端直通」这条路对多数协议根本不成立。
+
+**一、生成的 accel-ppp 配置从来没有 bind（`server/vpn/accel.go`）**
+
+`accelConf` 只写 `[sstp]` / `[pptp]` / `[l2tp]` 段与证书、地址池，**没有任何监听地址**，
+accel-pppd 于是按自己的默认端口去听——SSTP 443、PPTP 1723、L2TP 1701。
+而服务端直通让 nps 占住公网 443，把流量转到 `127.0.0.1:10443`，那里没有任何进程应答，
+连接被直接拒绝。客户端拿不到 TLS 层错误，只说隧道失败。
+
+现在 `accelConf` 多一个 `bind` 参数，并在段内写成 `bind=<addr>`；值由 `bindForTarget`
+从目标地址推出：目标在回环（127.0.0.1 / localhost / ::1）才写，说明守护进程与 nps 同机、
+必须正好听在中继的转发地址上；目标是内网另一台机器时不写，否则那台机器会只接受本机连接。
+SSTP 计划里还会追加一条 warning，写明「公网 443 归 nps、守护进程听 10443、客户端仍然连 443」。
+
+**二、`CanRelay` 放过了三个中继不了的协议（`server/vpn/relay.go`）**
+
+原来只判「数据面端口是否为 0」，于是 IKEv2、L2TP、SOCKS5 都显示成可启用：
+
+- IPsec / IKEv2 / L2TP：客户端固定连 UDP 500/4500，中继会把源地址改写成 127.0.0.1，
+  而且 500 与 4500 各自是一条独立的中继 socket，charon 看到的是两个不同对端，
+  协商进行到一半就断——客户端同样只说「VPN 隧道失败」；
+- SOCKS5：那是 npc 侧的隧道 mode，服务端根本没有对应监听，转了也是转到空气。
+
+`CanRelay` 现在只对 SSTP 返回 true，其余走 `relayBlockReason`，逐协议给出能照做的一句话
+（比如 PPTP 要放行协议 47、IKEv2 要让 strongSwan 直接监听公网 500/4500）。
+页面据此按协议显示 `info-vpnedge<protocol>` 词条，不再统一显示「GRE / ESP 转不了」——
+那句话对 IKEv2 是错的，只会把人带偏。
+
+**验证**：`TestAccelConfWritesBind`（写 bind / 空 bind 不写）、`TestBindForTarget`（回环与内网地址）、
+`TestBuildPlanSSTPBindsLocalRelay`（计划里确实带 bind），`TestCanRelay` 改为锁定
+「只有 sstp 可中继」并要求其余协议必须给出原因。`go build` / `go vet` / `go test` 见提交前记录。
+未验证：真实 accel-pppd 落盘后是否接受 `bind=` 这一行（不同发行版打包的 1.12/1.13 都支持，
+但本机没有 Linux 边界机可测）；真实 Windows SSTP 客户端拨号。
+
+### 0.36.5：升级后 IKEv2 的 UDP 500 反复报「已被占用」
+
+现场：升级到 0.36.4 后，日志里每次启动都有
+
+```text
+[E] vpn services: cannot restore ikev2: ikev2 的端口 500 监听失败（listen udp :500: bind: address already in use）
+```
+
+而页面上 IKEv2 那行明明已经不给开关了。
+
+原因是 `Restore()` 只校验了「与自己端口冲突」，没有校验「这个协议到底能不能中继」。
+0.36.0 时 IKEv2 还能点启用，`conf/vpn_services.json` 里留着 `enabled=true`；升级后启动时
+`Restore()` 照旧去 `Relay().Start()`，于是去抢 UDP 500——而 500 通常已经被本机的 IKE 服务占着
+（Linux 的 strongSwan charon、Windows 自带的 IKEEXT），表现为反复 bind 失败，
+配置却一直停在「已启用」。
+
+修法两处：
+
+- `Restore()` 遇到 `!CanRelay(p)` 的协议直接跳过，**并把该条目的 `Enabled` 落成 false**（连同协议表里
+  已经不存在的项一起清掉）。不写回磁盘的话，下次启动会再报一遍同样的错。
+- `listenFailHint()` 按端口性质给话：500/4500（IKE）与 1723（PPTP）是协议写死的端口，
+  不再说「改成别的端口再试」——那是错的方向，改了客户端就连不上——而是说清「本机已有 IKE 服务在跑，
+  该由 strongSwan 自己绑这两个端口」，并附上当前系统的查占用命令（`ss -lnup | grep :500` /
+  `netstat -ano -p udp | findstr :500`）。
+
+**验证**：`TestRestoreDisablesUnrelayable`（配置里放 ikev2 `enabled=true` + 一个 sstp，Restore 后
+ikev2 变 disabled、状态落盘、sstp 仍在监听）、`TestListenFailHintFixedPorts`（500 的提示不再出现
+「改成别的端口」，其它端口仍然这么提示）、`TestServiceStoreRejectsEdgeOnly` 扩到全部五个不可中继协议。
+
+进程级：`conf/vpn_services.json` 预置 `ikev2 enabled=true` 后启动真实 `nps.exe`，日志为
+`ikev2 cannot be relayed by nps, disabling it: ...`，没有 bind 失败，文件里 `enabled` 变 `false`，
+sstp 的 18471 正常监听；第二次重启日志里不再出现 ikev2。页面侧 `GET /vpn/services` 的 IKEv2 行
+没有启用表单、只有原因说明，伪造 `POST /vpn/service/save protocol=ikev2 enabled=1` 返回该原因
+（含 `500/4500` 与 `strongSwan`），不会去监听端口。
+
+未验证：真实 strongSwan 在同一台机器上占住 500/4500 后再点启用（本机没有 Linux + charon）；
+Windows IKEEXT 的占用只在真实 nps 上观察到了 bind 失败的原始错误，没有单独抓包确认。
+
+
 
 
 

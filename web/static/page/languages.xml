@@ -1519,6 +1519,26 @@
 		<zh-CN>数据面是 GRE / 原生 ESP，没有端口，用户态转发不了；请把 accel-pppd 或 strongSwan 直接装在公网边界机上。</zh-CN>
 		<en-US>The data plane is GRE or native ESP, which has no port and cannot be relayed in user space. Install accel-pppd or strongSwan on the public edge host instead.</en-US>
 	</lang>
+	<lang id="info-vpnedgepptp">
+		<zh-CN>不能中继：控制连接走 TCP 1723，但数据面是 GRE（IP 协议 47），nps 收不到这些报文。做法是在本机装 accel-pppd、让它监听公网 1723，并在防火墙放行协议 47。</zh-CN>
+		<en-US>Cannot be relayed: control uses TCP 1723 but data uses GRE (IP protocol 47), which nps never sees. Install accel-pppd on this host, let it listen on public 1723, and allow protocol 47 in the firewall.</en-US>
+	</lang>
+	<lang id="info-vpnedgeipsec">
+		<zh-CN>不能中继：客户端固定连 UDP 500/4500，中继会把源地址改成本机，ESP 会话对不上。做法是让 strongSwan 直接监听公网 500/4500 并放行协议 50。</zh-CN>
+		<en-US>Cannot be relayed: clients always use UDP 500/4500 and relaying rewrites the source address, so the ESP session no longer matches. Let strongSwan bind public 500/4500 and allow protocol 50.</en-US>
+	</lang>
+	<lang id="info-vpnedgeikev2">
+		<zh-CN>不能中继：500 与 4500 会落到两条独立的中继 socket，strongSwan 会当成两个不同对端，协商到一半就断（客户端只说「VPN 隧道失败」）。做法是让 strongSwan 直接监听公网 500/4500。</zh-CN>
+		<en-US>Cannot be relayed: 500 and 4500 end up on two separate relay sockets, so strongSwan sees two different peers and the negotiation dies midway (the client only says the VPN tunnel failed). Let strongSwan bind public 500/4500 instead.</en-US>
+	</lang>
+	<lang id="info-vpnedgel2tp">
+		<zh-CN>不能中继：L2TP 依赖 UDP 1701 + IPsec 500/4500，同样存在源地址被改写的问题。做法是在本机装 accel-pppd（监听公网 1701）与 strongSwan（监听公网 500/4500）。</zh-CN>
+		<en-US>Cannot be relayed: L2TP needs UDP 1701 plus IPsec 500/4500 and hits the same source-address rewrite. Install accel-pppd (public 1701) and strongSwan (public 500/4500) on this host.</en-US>
+	</lang>
+	<lang id="info-vpnedgesocks5">
+		<zh-CN>不能中继：SOCKS5 是隧道的一种 mode，出口由 npc 侧提供，服务端没有对应监听。要对外提供 SOCKS5，请在「隧道管理」里新建一条 socks5 隧道并保证对应客户端在线。</zh-CN>
+		<en-US>Cannot be relayed: SOCKS5 is a tunnel mode whose exit is provided by npc, so there is no server-side listener. To expose SOCKS5, create a socks5 tunnel and keep the matching client online.</en-US>
+	</lang>
 	<lang id="info-vpnservicegre">
 		<zh-CN>PPTP 的控制连接走 TCP 1723，但数据面是 GRE（IP 协议 47）；IPsec 的原生 ESP 是 IP 协议 50。两者都不是 TCP/UDP，nps 收不到这些报文，所以这两个协议只能由守护进程自己绑在公网地址上，页面里不给启用按钮。</zh-CN>
 		<en-US>PPTP uses TCP 1723 for control but GRE (IP protocol 47) for data, and native IPsec uses ESP (IP protocol 50). Neither is TCP or UDP, so nps never sees those packets: those protocols must be bound to the public address by the daemon itself, which is why they have no enable button.</en-US>

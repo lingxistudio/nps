@@ -92,6 +92,7 @@ type vpnServiceRow struct {
 	Ports     []vpn.RelayPort
 	PortRows  []vpnRelayPortRow
 	Relayable bool
+	BlockKey  string
 	Running   bool
 	Conns     int64
 	RxBytes   int64
@@ -392,10 +393,13 @@ func (s *VpnController) serviceRow(protocol string, ports []vpn.RelayPort, runni
 		Ports:     ports,
 		PortRows:  rows,
 		Relayable: vpn.CanRelay(p),
-		Running:   running,
-		Conns:     conns,
-		RxBytes:   rx,
-		TxBytes:   tx,
+		// 每个协议不能中继的原因不一样（GRE / 固定端口 / 没有服务端监听），
+		// 页面按协议取对应那条说明，不要一句「不支持」打发
+		BlockKey: "info-vpnedge" + protocol,
+		Running:  running,
+		Conns:    conns,
+		RxBytes:  rx,
+		TxBytes:  tx,
 	}
 }
 

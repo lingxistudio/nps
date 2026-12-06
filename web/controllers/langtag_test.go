@@ -184,3 +184,19 @@ func firstLine(s string) string {
 	}
 	return strings.TrimSpace(s)
 }
+
+// 不能中继的协议在页面上显示 info-vpnedge<协议名>。这个 key 是运行期拼出来的，
+// 静态扫描 views 抓不到，漏了就会在「服务端 VPN」页原样显示 Missing language string。
+func TestVpnEdgeHintKeysDefined(t *testing.T) {
+	defined := readLangIDs(t)
+	for _, p := range vpn.Protocols() {
+		if vpn.CanRelay(p) {
+			// 可中继的协议走启用表单那一支，页面不会引用这个 key
+			continue
+		}
+		key := "info-vpnedge" + p.Name
+		if !defined[key] {
+			t.Errorf("协议 %s 的词条 %q 未定义，页面会显示 Missing language string", p.Name, key)
+		}
+	}
+}

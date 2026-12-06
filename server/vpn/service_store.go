@@ -146,8 +146,7 @@ func (s *ServiceStore) Save(protocol string, ports []RelayPort, enabled bool) er
 	if p, ok := Lookup(protocol); !ok {
 		return errors.New("unsupported vpn protocol: " + protocol)
 	} else if enabled && !CanRelay(p) {
-		// GRE / 原生 ESP 没有端口，用户态收不到报文，只能让守护进程直接绑公网
-		return errors.New(p.Title + " 的数据面不是 TCP/UDP（GRE / 原生 ESP），nps 无法在服务端转发，请把服务端直接装在公网边界机上")
+		return errors.New(relayBlockReason(p))
 	}
 	if enabled {
 		if err := checkOwnPorts(protocol, ports); err != nil {
@@ -205,8 +204,34 @@ func (s *ServiceStore) Remove(protocol string) error {
 // Restore 在进程启动时把标记为 enabled 的入口重新拉起来。
 // 端口被别的程序占了只打日志：一个 VPN 入口起不来不该拖住整个 nps。
 func (s *ServiceStore) Restore() {
+	// dirty 表示内存里的表被改过（有入口被判定为不该启用），收尾时统一落盘
+	dirty := false
 	for _, svc := range s.List() {
 		if !svc.Enabled || len(svc.Ports) == 0 {
+			continue
+		}
+		p, ok := Lookup(svc.Protocol)
+		if !ok {
+			// 协议表里已经没有这项（例如 0.34 移除的 shadowsocks）：留着只会每次启动都报错
+			logs.Warn("vpn services: %s is no longer supported, dropping its config", svc.Protocol)
+			s.mu.Lock()
+			delete(s.services, svc.Protocol)
+			s.mu.Unlock()
+			dirty = true
+			continue
+		}
+		if !CanRelay(p) {
+			// 0.36.0 时这些协议还能点「启用」，配置文件里可能留着 enabled=true。
+			// 不在这里关掉的话，每次启动都会去抢 UDP 500/4500 并报 bind 失败，
+			// 而页面又显示「已启用」—— 用户只能理解成程序坏了。
+			logs.Warn("vpn services: %s cannot be relayed by nps, disabling it: %s", svc.Protocol, relayBlockReason(p))
+			svc.Enabled = false
+			svc.UpdatedAt = time.Now().Unix()
+			s.mu.Lock()
+			s.services[svc.Protocol] = svc
+			s.mu.Unlock()
+			Relay().Stop(svc.Protocol)
+			dirty = true
 			continue
 		}
 		if err := checkOwnPorts(svc.Protocol, svc.Ports); err != nil {
@@ -216,6 +241,11 @@ func (s *ServiceStore) Restore() {
 		}
 		if err := Relay().Start(svc.Protocol, svc.Ports); err != nil {
 			logs.Error("vpn services: cannot restore %s: %v", svc.Protocol, err)
+		}
+	}
+	if dirty {
+		if err := s.persist(); err != nil {
+			logs.Error("vpn services: cannot write back disabled entries: %v", err)
 		}
 	}
 }

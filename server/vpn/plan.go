@@ -132,7 +132,7 @@ func BuildPlan(req Request) (*Plan, error) {
 		}
 		plan.Files = append(plan.Files, ConfigFile{
 			Path:    "/etc/accel-ppp.conf",
-			Content: accelConf(p, pool, dns, req.Users, certPair{}, true),
+			Content: accelConf(p, pool, dns, req.Users, certPair{}, "", true),
 		})
 		plan.Steps = append(plan.Steps,
 			"在边界机安装 accel-ppp（Debian/Ubuntu: apt install accel-ppp，或自行编译 1.12+）",
@@ -163,7 +163,7 @@ func BuildPlan(req Request) (*Plan, error) {
 		plan.Tunnels = tunnelSpecs(p, target)
 		plan.Files = append(plan.Files, ConfigFile{
 			Path:    "/etc/accel-ppp.conf",
-			Content: accelConf(p, pool, dns, req.Users, certPair{}, true),
+			Content: accelConf(p, pool, dns, req.Users, certPair{}, bindForTarget(target), true),
 		})
 		if strings.TrimSpace(req.PSK) == "" {
 			plan.Warnings = append(plan.Warnings, "没有给 psk：IPsec 阶段需要预共享密钥，strongSwan 侧请参考 ipsec 协议生成的配置补上")
@@ -195,9 +195,10 @@ func BuildPlan(req Request) (*Plan, error) {
 			cn = publicHost
 		}
 		cert := certPair{CertFile: certDir + "/sstp.pem", KeyFile: certDir + "/sstp.key"}
+		bind := bindForTarget(target)
 		plan.Files = append(plan.Files, ConfigFile{
 			Path:    "/etc/accel-ppp.conf",
-			Content: accelConf(p, pool, dns, req.Users, cert, true),
+			Content: accelConf(p, pool, dns, req.Users, cert, bind, true),
 		})
 		plan.Steps = append(plan.Steps,
 			"生成自签证书（生产环境换成正式证书，SAN 必须包含客户端连接的域名）："+
@@ -211,6 +212,11 @@ func BuildPlan(req Request) (*Plan, error) {
 		plan.Warnings = append(plan.Warnings,
 			"证书 CN/SAN 与客户端地址不一致时，Windows 会直接报「服务器证书无效」并断开，SSTP 不会降级",
 		)
+		if bind != "" {
+			plan.Warnings = append(plan.Warnings,
+				"accel-pppd 的 bind 按目标写成了 "+bind+"：公网 443 归 nps，守护进程只听本机；"+
+					"客户端仍然连 443（别把客户端地址也改成 10443），没写 bind 时它会去抢 443 并与 nps 撞车")
+		}
 		plan.Client = ClientHint{
 			Server:   "https://" + cn,
 			Kind:     "SSTP",
@@ -362,6 +368,23 @@ func tunnelTarget(raw string, defPort int, plan *Plan) (string, error) {
 		return raw, nil
 	}
 	return net.JoinHostPort(raw, strconv.Itoa(defPort)), nil
+}
+
+// bindForTarget 决定要不要在守护进程配置里写 bind。
+// 只有目标在本机回环（nps 自己把公网端口转到同一台机器上的守护进程）时才写：
+// 那种场景下 accel-pppd 必须正好听在中继的转发地址上，不写就会按协议默认端口
+// 去抢 443 并与 nps 撞车，中继把流量转到 10443 时也没有进程应答。
+// 目标填的是内网另一台机器时不写 —— 绑到 127.0.0.1 会让那台机器只接受本机连接。
+func bindForTarget(target string) string {
+	host, _, err := net.SplitHostPort(target)
+	if err != nil {
+		return ""
+	}
+	switch strings.ToLower(host) {
+	case "127.0.0.1", "localhost", "::1":
+		return target
+	}
+	return ""
 }
 
 // poolSpec 是从 CIDR 推出的 PPP 地址池参数：

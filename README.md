@@ -24,7 +24,8 @@ NPS is a lightweight, high-performance, powerful **intranet penetration** proxy 
 - Domain name resolution has functions such as custom headers, 404 page configuration, host modification, site protection, URL routing, and pan-resolution.
 - Multi-user and user registration support on server.
 - The socks tunnel accepts SOCKS5, SOCKS4 and SOCKS4a on the same port.
-- Built-in VPN server: SOCKS5 / PPTP / L2TP / IPsec / IKEv2 / SSTP. Flip a switch and nps listens on the public ports of the server, handing traffic to the local accel-pppd / strongSwan — no npc, no tunnel.
+- Built-in VPN server: flip a switch and nps listens on the public port itself, handing traffic to the local accel-pppd — no npc, no tunnel. Currently this works for SSTP only: it is a single TCP stream, so the daemon can bind any port.
+- SOCKS5 / PPTP / L2TP / IPsec / IKEv2 clients dial fixed ports (1723, 1701, 500/4500) or have no port at all (GRE, ESP). nps does not grab those: it generates the accel-pppd / strongSwan config and steps, and the daemon listens on the public ports itself.
 - Five admin tabs for VPN: overview, server-side VPN (switches, connections, traffic), accounts (multiple), online clients, and deployment plan (config plus steps; the tunnel path is only for a daemon on another intranet host).
 
 **Didn't find the feature you want? It doesn't matter, click [Enter the document](https://ehang-io.github.io/nps/) to find it!**
@@ -161,7 +162,9 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/tunnels \
 Point the client at `server:1080` (`socks5h://` when the name must be resolved remotely); the exit is the intranet of the client the tunnel is bound to.
 
 ### VPN servers (SOCKS5 / PPTP / L2TP / IPsec / IKEv2 / SSTP)
-`nps` serves the VPN itself: flip a switch in the admin UI and it listens on the public port of this machine, handing traffic to the local accel-pppd / strongSwan. No npc, no tunnel — clients dial this server's public address.
+`nps` serves the VPN itself: flip a switch in the admin UI and it listens on the public port of this machine, handing traffic to the local accel-pppd. No npc, no tunnel — clients dial this server's public address. Only SSTP works this way: it is one TCP stream, so the daemon can bind any port and nps relays the bytes.
+
+For the others the daemon terminates the public port itself: IKEv2 / L2TP clients always dial UDP 500/4500, and PPTP / IPsec carry GRE / native ESP, so a user-space relay would rewrite the source address and break the handshake halfway through. Those protocols get a generated config plus steps instead of a switch — and nps refuses to enable them, with the reason spelled out per protocol.
 
 `nps` still is not a VPN protocol stack — GRE and native ESP are neither TCP nor UDP, so user space never sees those packets — but "who listens and who terminates" is handled by the server instead of being delegated to you.
 
@@ -169,7 +172,7 @@ Point the client at `server:1080` (`socks5h://` when the name must be resolved r
 
 1. **Install the daemon**: accel-pppd (SSTP / L2TP) or strongSwan (IKEv2) on this host, listening on "public port + 10000" (443 → 10443) so it does not compete with nps for 443.
 2. **Add an account**: **Tunnel management → VPN services → Accounts**, type a username and a password (8+ characters) and save.
-3. **Flip the switch**: open **Server-side VPN** and press *Enable* on SSTP. Port and target are pre-filled (`443` → `127.0.0.1:10443`); edit that field to change them, one `port=target` per line.
+3. **Flip the switch**: open **Server-side VPN** and press *Enable* on SSTP. Port and target are pre-filled (`443` → `127.0.0.1:10443`), one row per port — edit either column to change it.
 4. **Connect**: clients dial this server's public IP or domain. The certificate lives on the daemon and its SAN must contain the name clients use.
 
 Filled in for you: the pool (`192.168.100.0/24`), the pushed DNS (`1.1.1.1,8.8.8.8`) and the report URL/key (this admin address plus `api_key`). Open **Advanced options** to change them.
