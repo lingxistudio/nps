@@ -9,10 +9,14 @@ package controllers
 import (
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"ehang.io/nps/lib/file"
+	"ehang.io/nps/server"
+	"ehang.io/nps/server/tool"
 	"ehang.io/nps/server/vpn"
 	"github.com/astaxie/beego"
 )
@@ -39,6 +43,50 @@ type vpnProtocolView struct {
 type vpnTunnelView struct {
 	vpn.TunnelSpec
 	AddURL string
+}
+
+// vpnClientOption 是「目标客户端」下拉的一项。隧道本身只是公网端口，
+// 流量最后要由某个 npc 转到内网，所以建隧道前必须先有这个节点。
+type vpnClientOption struct {
+	Id       int
+	Label    string
+	Selected bool
+}
+
+// vpnTunnelResult 是一键创建的结果行：created / exists / failed
+type vpnTunnelResult struct {
+	Mode   string
+	Port   int
+	State  string
+	Detail string
+}
+
+// vpnCreateView 是一键创建的汇总，模板只读这一个字段
+type vpnCreateView struct {
+	Results []vpnTunnelResult
+	Created int
+	Exists  int
+	Failed  int
+	Err     string
+}
+
+// vpnServiceRow 是服务端 VPN 入口页的一行：协议、默认端口、当前是否在监听、
+// 以及这条入口累计经过的连接数与上下行字节。
+type vpnServiceRow struct {
+	Protocol  string
+	Title     string
+	TitleKey  string
+	Scene     string
+	SceneKey  string
+	Backend   string
+	PortsText string
+	Ports     []vpn.RelayPort
+	Targets   string
+	Relayable bool
+	Running   bool
+	Conns     int64
+	RxBytes   int64
+	TxBytes   int64
 }
 
 // vpnAccountRow 是账号表的一行。密码不回显，只留长度用于「已设置」提示。
@@ -156,6 +204,147 @@ func (s *VpnController) AccountDelete() {
 	s.redirectAccounts(true)
 }
 
+// Services 是服务端 VPN 入口页：nps 自己监听公网端口，把流量转给本机守护进程。
+// 这条路不需要 npc，也不需要建隧道——VPN 是服务端提供的功能。
+func (s *VpnController) Services() {
+	if !s.vpnGuard("services") {
+		return
+	}
+	s.renderServices("", s.GetBoolNoErr("saved"))
+}
+
+// ServiceSave 启用 / 停用某个协议的服务端入口。
+// 端口与目标从表单拿；留空即用协议默认端口与「本机端口+10000」。
+func (s *VpnController) ServiceSave() {
+	if !s.vpnGuard("services") {
+		return
+	}
+	if s.Ctx.Request.Method != http.MethodPost {
+		s.Redirect(s.vpnBase()+"/vpn/services", 302)
+		return
+	}
+	protocol := strings.ToLower(strings.TrimSpace(s.GetString("protocol")))
+	enabled := s.GetString("enabled") == "1"
+	ports := parseRelayPorts(protocol, s.GetString("targets"))
+	if err := vpn.GetServices().Save(protocol, ports, enabled); err != nil {
+		s.renderServices(err.Error(), false)
+		return
+	}
+	s.Redirect(s.vpnBase()+"/vpn/services?saved=1", 302)
+}
+
+// ServiceRemove 停掉监听并删掉配置
+func (s *VpnController) ServiceRemove() {
+	if !s.vpnGuard("services") {
+		return
+	}
+	if err := vpn.GetServices().Remove(s.GetString("protocol")); err != nil {
+		s.renderServices(err.Error(), false)
+		return
+	}
+	s.Redirect(s.vpnBase()+"/vpn/services?saved=1", 302)
+}
+
+// parseRelayPorts 解析「端口=目标」的多行输入，一行一个端口。
+// 端口留空用协议默认值；目标留空用 DefaultTarget(port)。
+// 端口不限于协议表里的那些：443 常被 nginx 或别的服务占着，管理员得能换口。
+func parseRelayPorts(protocol, raw string) []vpn.RelayPort {
+	var declared []vpn.RelayPort
+	if p, ok := vpn.Lookup(protocol); ok {
+		declared = vpn.RelayPorts(p)
+	}
+	byPort := make(map[int]vpn.RelayPort, len(declared))
+	for _, d := range declared {
+		byPort[d.Port] = d
+	}
+	if strings.TrimSpace(raw) == "" {
+		return declared
+	}
+	out := make([]vpn.RelayPort, 0, len(declared))
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		portText, target := line, ""
+		if i := strings.IndexAny(line, "= \t"); i >= 0 {
+			portText, target = strings.TrimSpace(line[:i]), strings.TrimSpace(line[i+1:])
+		}
+		port, err := strconv.Atoi(portText)
+		if err != nil || port <= 0 || port > 65535 {
+			continue
+		}
+		d, ok := byPort[port]
+		if !ok {
+			// 自定义端口沿用该协议声明端口的协议类型（tcp / udp）
+			proto := "tcp"
+			if len(declared) > 0 {
+				proto = declared[0].Proto
+			}
+			d = vpn.RelayPort{Proto: proto, Port: port}
+		}
+		if target != "" {
+			d.Target = target
+		}
+		if d.Target == "" {
+			d.Target = vpn.DefaultTarget(port)
+		}
+		out = append(out, d)
+	}
+	if len(out) == 0 {
+		return declared
+	}
+	return out
+}
+
+func (s *VpnController) renderServices(errMsg string, saved bool) {
+	saved_ := vpn.GetServices().List()
+	running := vpn.Relay().Running()
+	rows := make([]vpnServiceRow, 0, len(saved_))
+	seen := make(map[string]bool, len(saved_))
+	for _, svc := range saved_ {
+		seen[svc.Protocol] = true
+		rows = append(rows, s.serviceRow(svc.Protocol, svc.Ports, svc.Enabled && running[svc.Protocol]))
+	}
+	// 协议表里的其它协议也列出来，带「未启用」与默认端口，方便一眼看全
+	for _, p := range vpn.Protocols() {
+		if seen[p.Name] {
+			continue
+		}
+		rows = append(rows, s.serviceRow(p.Name, vpn.RelayPorts(p), false))
+	}
+	s.Data["services"] = rows
+	s.Data["err"] = errMsg
+	s.Data["saved"] = saved
+	s.display("vpn/services")
+}
+
+// serviceRow 把协议能力、默认端口、运行状态合成一行，模板只读这些字段
+func (s *VpnController) serviceRow(protocol string, ports []vpn.RelayPort, running bool) vpnServiceRow {
+	p, _ := vpn.Lookup(protocol)
+	conns, rx, tx := vpn.Relay().Totals(protocol)
+	lines := make([]string, 0, len(ports))
+	for _, port := range ports {
+		lines = append(lines, strconv.Itoa(port.Port)+"="+port.Target)
+	}
+	return vpnServiceRow{
+		Protocol:  protocol,
+		TitleKey:  p.TitleKey,
+		Title:     p.Title,
+		SceneKey:  p.SceneKey,
+		Scene:     p.Scene,
+		Backend:   p.Backend,
+		PortsText: portsText(p.Ports),
+		Ports:     ports,
+		Targets:   strings.Join(lines, "\n"),
+		Relayable: vpn.CanRelay(p),
+		Running:   running,
+		Conns:     conns,
+		RxBytes:   rx,
+		TxBytes:   tx,
+	}
+}
+
 // Clients 是在线客户端页。表格由页面里的 JS 定时拉 /vpn/sessions 填充，
 // 局部刷新，不会把整页重绘一遍。
 func (s *VpnController) Clients() {
@@ -187,59 +376,24 @@ func (s *VpnController) Sessions() {
 	s.ServeJSON()
 }
 
-// Plan 生成部署计划：GET 出表单，POST 出隧道清单与配置文件
+// Plan 生成部署计划：GET 出表单，POST 出隧道清单与配置文件。
+// do=create 时顺带把清单里的隧道建出来——计划本身只是文本，
+// 让用户照着抄一遍、再自己填客户端 ID，正是这一步最容易卡住的地方。
 func (s *VpnController) Plan() {
 	if !s.vpnGuard("plan") {
 		return
 	}
-	protocol := defaultVpnProtocol
-	form := vpnPlanForm{
-		Protocol:  protocol,
-		Pool:      vpn.DefaultPool,
-		DNS:       vpn.DefaultDNS,
-		ReportURL: s.defaultReportURL(),
-	}
-	reportKey := ""
-	reportSource := ""
-	if s.Ctx.Request.Method == http.MethodPost {
-		form = vpnPlanForm{
-			Protocol:   strings.ToLower(strings.TrimSpace(s.GetString("protocol"))),
-			PublicHost: strings.TrimSpace(s.GetString("public_host")),
-			Target:     strings.TrimSpace(s.GetString("target")),
-			Pool:       strings.TrimSpace(s.GetString("pool")),
-			DNS:        strings.TrimSpace(s.GetString("dns")),
-			CertCN:     strings.TrimSpace(s.GetString("cert_cn")),
-			ReportURL:  strings.TrimSpace(s.GetString("report_url")),
-		}
-		if form.Protocol == "" {
-			form.Protocol = protocol
-		}
-		if form.Pool == "" {
-			form.Pool = vpn.DefaultPool
-		}
-		if form.DNS == "" {
-			form.DNS = vpn.DefaultDNS
-		}
-		if form.ReportURL == "" {
-			form.ReportURL = s.defaultReportURL()
-		}
-		protocol = form.Protocol
-		reportKey = strings.TrimSpace(s.GetString("report_key"))
-		if reportKey != "" {
-			reportSource = "form"
-		}
-	}
-	if reportKey == "" {
-		// 没填就用后台已经配好的 api_key：省掉「去设置页抄一遍再改脚本」这一步
-		if key := strings.TrimSpace(beego.AppConfig.String("api_key")); key != "" {
-			reportKey, reportSource = key, "config"
-		}
-	}
+	form, reportKey, reportSource := s.planForm()
+	protocol := form.Protocol
+	clients := clientSelectOptions(s.Ctx.Input.Query("client_id"), 0)
+	clientId := selectedClientId(clients)
 	s.Data["form"] = form
 	s.Data["protocols"] = protocolViews(protocol)
 	s.Data["store_users"] = len(vpn.GetStore().Users(protocol))
 	s.Data["report_source"] = reportSource
 	s.Data["api_key_set"] = beego.AppConfig.String("api_key") != ""
+	s.Data["clients"] = clients
+	s.Data["selected_client"] = clientId
 	if s.Ctx.Request.Method != http.MethodPost {
 		s.display()
 		return
@@ -276,13 +430,189 @@ func (s *VpnController) Plan() {
 	base := s.vpnBase()
 	tunnels := make([]vpnTunnelView, 0, len(plan.Tunnels))
 	for _, t := range plan.Tunnels {
-		tunnels = append(tunnels, vpnTunnelView{TunnelSpec: t, AddURL: tunnelAddURL(base, t)})
+		tunnels = append(tunnels, vpnTunnelView{TunnelSpec: t, AddURL: tunnelAddURL(base, t, clientId)})
 	}
 	s.Data["plan"] = plan
 	s.Data["plan_capable"] = plan.Transport == vpn.TransportTunnel
 	s.Data["tunnels"] = tunnels
 	s.Data["plan_files"] = planFiles(plan.Files)
+
+	if s.GetString("do") == "create" {
+		view := vpnCreateView{}
+		if plan.Transport != vpn.TransportTunnel {
+			view.Err = "该协议的数据面是 GRE / 原生 ESP，隧道载不动它：服务端直接装在边界机上即可，不需要建隧道"
+		} else {
+			view.Results, view.Err = s.createTunnels(plan.Tunnels, clientId)
+			for _, r := range view.Results {
+				switch r.State {
+				case "created":
+					view.Created++
+				case "exists":
+					view.Exists++
+				default:
+					view.Failed++
+				}
+			}
+		}
+		s.Data["create"] = view
+	}
 	s.display()
+}
+
+// planForm 解析部署表单：GET 给默认值，POST 按提交内容回填。
+// 抽出来是因为 Plan 里既要回填页面，又要拿这些值去算计划，两处必须用同一份结果。
+func (s *VpnController) planForm() (vpnPlanForm, string, string) {
+	form := vpnPlanForm{
+		Protocol:  defaultVpnProtocol,
+		Pool:      vpn.DefaultPool,
+		DNS:       vpn.DefaultDNS,
+		ReportURL: s.defaultReportURL(),
+	}
+	reportKey, reportSource := "", ""
+	if s.Ctx.Request.Method == http.MethodPost {
+		form = vpnPlanForm{
+			Protocol:   strings.ToLower(strings.TrimSpace(s.GetString("protocol"))),
+			PublicHost: strings.TrimSpace(s.GetString("public_host")),
+			Target:     strings.TrimSpace(s.GetString("target")),
+			Pool:       strings.TrimSpace(s.GetString("pool")),
+			DNS:        strings.TrimSpace(s.GetString("dns")),
+			CertCN:     strings.TrimSpace(s.GetString("cert_cn")),
+			ReportURL:  strings.TrimSpace(s.GetString("report_url")),
+		}
+		if form.Protocol == "" {
+			form.Protocol = defaultVpnProtocol
+		}
+		if form.Pool == "" {
+			form.Pool = vpn.DefaultPool
+		}
+		if form.DNS == "" {
+			form.DNS = vpn.DefaultDNS
+		}
+		if form.ReportURL == "" {
+			form.ReportURL = s.defaultReportURL()
+		}
+		reportKey = strings.TrimSpace(s.GetString("report_key"))
+		if reportKey != "" {
+			reportSource = "form"
+		}
+	}
+	if reportKey == "" {
+		// 没填就用后台已经配好的 api_key：省掉「去设置页抄一遍再改脚本」这一步
+		if key := strings.TrimSpace(beego.AppConfig.String("api_key")); key != "" {
+			reportKey, reportSource = key, "config"
+		}
+	}
+	return form, reportKey, reportSource
+}
+
+// createTunnels 把计划清单里的隧道真正建出来。
+// 重复点击不报错：同类型同端口的隧道已存在就跳过，否则第二次点会得到「端口已被占用」。
+func (s *VpnController) createTunnels(specs []vpn.TunnelSpec, clientId int) ([]vpnTunnelResult, string) {
+	client, err := file.GetDb().GetClient(clientId)
+	if err != nil {
+		return nil, "还没有选择客户端：隧道的流量最后要由某个 npc 转到内网，先在「客户端」页加一个，或让 npc 用它自己的 vkey 连上来"
+	}
+	results := make([]vpnTunnelResult, 0, len(specs))
+	for _, spec := range specs {
+		row := vpnTunnelResult{Mode: spec.Mode, Port: spec.Port}
+		if existing := findTunnel(spec.Mode, spec.Port); existing != nil {
+			row.State, row.Detail = "exists", strconv.Itoa(existing.Id)
+			results = append(results, row)
+			continue
+		}
+		if !tool.TestServerPort(spec.Port, spec.Mode) {
+			row.State, row.Detail = "failed", "端口已被占用，或不在 allow_ports 白名单内"
+			results = append(results, row)
+			continue
+		}
+		t := &file.Tunnel{
+			Id:     int(file.GetDb().JsonDb.GetTaskId()),
+			Port:   spec.Port,
+			Mode:   spec.Mode,
+			Target: &file.Target{TargetStr: spec.Target},
+			Remark: spec.Remark,
+			Status: true,
+			Client: client,
+			Flow:   &file.Flow{},
+		}
+		if err := file.GetDb().NewTask(t); err != nil {
+			row.State, row.Detail = "failed", err.Error()
+			results = append(results, row)
+			continue
+		}
+		if err := server.AddTask(t); err != nil {
+			// 起不来就把刚写进 tasks.json 的那条删掉，否则残留一条永远不生效的隧道
+			_ = file.GetDb().DelTask(t.Id)
+			row.State, row.Detail = "failed", err.Error()
+			results = append(results, row)
+			continue
+		}
+		row.State, row.Detail = "created", strconv.Itoa(t.Id)
+		results = append(results, row)
+	}
+	return results, ""
+}
+
+// findTunnel 按类型 + 端口找已存在的隧道，供一键创建做幂等判断
+func findTunnel(mode string, port int) *file.Tunnel {
+	var found *file.Tunnel
+	file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
+		t := value.(*file.Tunnel)
+		if t.Mode == mode && t.Port == port {
+			found = t
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+// clientSelectOptions 给出「目标客户端」下拉项，供部署页与新建隧道页共用。
+// preset 是链接里带的 ID，空或找不到时选中第一个：否则用户没选就提交，
+// 只会换回一句「未找到客户端」（客户端 ID 不是 1..N 连续，事后很难猜对）。
+// onlyClient 大于 0 时只列这一个（子账号登录时用，避免看到别人的客户端清单）。
+func clientSelectOptions(preset string, onlyClient int) []vpnClientOption {
+	var opts []vpnClientOption
+	file.GetDb().JsonDb.Clients.Range(func(key, value interface{}) bool {
+		c := value.(*file.Client)
+		if c.NoDisplay {
+			return true
+		}
+		if onlyClient > 0 && c.Id != onlyClient {
+			return true
+		}
+		label := strings.TrimSpace(c.Remark)
+		if label == "" {
+			label = "npc"
+		}
+		opts = append(opts, vpnClientOption{Id: c.Id, Label: label})
+		return true
+	})
+	sort.Slice(opts, func(i, j int) bool { return opts[i].Id < opts[j].Id })
+	presetId, _ := strconv.Atoi(strings.TrimSpace(preset))
+	hit := -1
+	for i, o := range opts {
+		if o.Id == presetId {
+			hit = i
+			break
+		}
+	}
+	if hit < 0 && len(opts) > 0 {
+		hit = 0
+	}
+	if hit >= 0 {
+		opts[hit].Selected = true
+	}
+	return opts
+}
+
+func selectedClientId(opts []vpnClientOption) int {
+	for _, o := range opts {
+		if o.Selected {
+			return o.Id
+		}
+	}
+	return 0
 }
 
 func planFiles(files []vpn.ConfigFile) []vpnFileView {
@@ -383,13 +713,17 @@ func portsText(ports []vpn.Port) string {
 	return strings.Join(parts, ", ")
 }
 
-// tunnelAddURL 生成预填好的新建隧道链接，跳过去就是填好 mode/port/target 的表单
-func tunnelAddURL(base string, t vpn.TunnelSpec) string {
+// tunnelAddURL 生成预填好的新建隧道链接，跳过去就是填好 mode/port/target/client_id 的表单。
+// client_id 必须带上：add 页的客户端下拉默认选中第一个，但链接里的目标客户端才是用户挑的那个。
+func tunnelAddURL(base string, t vpn.TunnelSpec, clientId int) string {
 	q := url.Values{}
 	q.Set("type", t.Mode)
 	q.Set("port", strconv.Itoa(t.Port))
 	q.Set("target", t.Target)
 	q.Set("remark", t.Remark)
+	if clientId > 0 {
+		q.Set("client_id", strconv.Itoa(clientId))
+	}
 	return strings.TrimRight(base, "/") + "/index/add?" + q.Encode()
 }
 

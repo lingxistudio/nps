@@ -1399,6 +1399,138 @@
 		<zh-CN>左侧填好参数后点「生成部署计划」，隧道清单、配置文件与操作步骤会显示在这里。</zh-CN>
 		<en-US>Fill in the parameters and press "Generate plan"; tunnels, config files and steps will appear here.</en-US>
 	</lang>
+	<lang id="word-vpnclienttarget">
+		<zh-CN>由哪个客户端落地</zh-CN>
+		<en-US>Which client carries it</en-US>
+	</lang>
+	<lang id="info-vpnclienttarget">
+		<zh-CN>隧道只是公网端口，报文最后由这个 npc 转给内网 VPN 服务端。一台都没列出来时，先到「客户端」页新增一个，让 npc 连上来。</zh-CN>
+		<en-US>A tunnel is only a public port: packets are finally handed to the internal VPN server by this npc. If nothing is listed, add a client first and let npc connect.</en-US>
+	</lang>
+	<lang id="info-vpnnoclient">
+		<zh-CN>还没有可用的客户端，隧道无处落地，因此暂时无法创建。</zh-CN>
+		<en-US>No client available, so a tunnel has nowhere to land and cannot be created yet.</en-US>
+	</lang>
+	<lang id="word-generatecreate">
+		<zh-CN>生成并创建隧道</zh-CN>
+		<en-US>Generate and create tunnels</en-US>
+	</lang>
+	<lang id="info-vpncreatehint">
+		<zh-CN>左边那个按钮只把计划算出来给你看；这个按钮会按清单把隧道直接建好（已存在的自动跳过，不会重复建）。</zh-CN>
+		<en-US>The left button only renders the plan; this one actually creates the tunnels (existing ones are skipped, never duplicated).</en-US>
+	</lang>
+	<lang id="word-vpncreateresult">
+		<zh-CN>隧道创建结果</zh-CN>
+		<en-US>Tunnel creation result</en-US>
+	</lang>
+	<lang id="word-vpncreatestate">
+		<zh-CN>状态</zh-CN>
+		<en-US>State</en-US>
+	</lang>
+	<lang id="word-vpncreated">
+		<zh-CN>已创建</zh-CN>
+		<en-US>Created</en-US>
+	</lang>
+	<lang id="word-vpnexists">
+		<zh-CN>已存在</zh-CN>
+		<en-US>Already exists</en-US>
+	</lang>
+	<lang id="word-vpncreatefailed">
+		<zh-CN>失败</zh-CN>
+		<en-US>Failed</en-US>
+	</lang>
+	<lang id="word-vpntunnellist">
+		<zh-CN>查看隧道</zh-CN>
+		<en-US>View tunnels</en-US>
+	</lang>
+	<lang id="info-clienttarget">
+		<zh-CN>这条隧道由哪个 npc 落地。客户端 ID 不是连续编号，所以这里改成下拉，链接带上 ID 时会自动选中。</zh-CN>
+		<en-US>Which npc carries this tunnel. Client IDs are not sequential, so this is a dropdown; an ID in the link is preselected.</en-US>
+	</lang>
+	<lang id="info-noclient">
+		<zh-CN>还没有客户端，隧道建出来也没有 npc 转发。</zh-CN>
+		<en-US>No client yet, so a tunnel would have no npc to forward it.</en-US>
+	</lang>
+	<lang id="word-goaddclient">
+		<zh-CN>去新增客户端</zh-CN>
+		<en-US>Add a client</en-US>
+	</lang>
+	<lang id="word-vpnservices">
+		<zh-CN>服务端 VPN</zh-CN>
+		<en-US>Server-side VPN</en-US>
+	</lang>
+	<lang id="word-vpnservicestate">
+		<zh-CN>状态</zh-CN>
+		<en-US>State</en-US>
+	</lang>
+	<lang id="word-vpnserviceon">
+		<zh-CN>已启用</zh-CN>
+		<en-US>Enabled</en-US>
+	</lang>
+	<lang id="word-vpnserviceoff">
+		<zh-CN>未启用</zh-CN>
+		<en-US>Disabled</en-US>
+	</lang>
+	<lang id="word-vpnserviceedge">
+		<zh-CN>需边界机</zh-CN>
+		<en-US>Edge host only</en-US>
+	</lang>
+	<lang id="word-vpnservicetarget">
+		<zh-CN>转发到</zh-CN>
+		<en-US>Forward to</en-US>
+	</lang>
+	<lang id="word-vpnservicestart">
+		<zh-CN>启用</zh-CN>
+		<en-US>Enable</en-US>
+	</lang>
+	<lang id="word-vpnservicestop">
+		<zh-CN>停用</zh-CN>
+		<en-US>Disable</en-US>
+	</lang>
+	<lang id="word-vpnservicenotes">
+		<zh-CN>部署说明</zh-CN>
+		<en-US>Deployment notes</en-US>
+	</lang>
+	<lang id="word-vpnconns">
+		<zh-CN>连接数</zh-CN>
+		<en-US>Connections</en-US>
+	</lang>
+	<lang id="word-vpnrx">
+		<zh-CN>下行</zh-CN>
+		<en-US>down</en-US>
+	</lang>
+	<lang id="word-vpntx">
+		<zh-CN>上行</zh-CN>
+		<en-US>up</en-US>
+	</lang>
+	<lang id="info-vpnsaved">
+		<zh-CN>已保存并生效。</zh-CN>
+		<en-US>Saved and applied.</en-US>
+	</lang>
+	<lang id="info-vpnservicesintro">
+		<zh-CN>这里的开关让 nps 自己在服务端监听公网端口，把流量转给本机（或你填的地址）上的 VPN 守护进程。不需要 npc，也不需要建隧道：启用后客户端直接连这台服务器的公网地址即可。</zh-CN>
+		<en-US>These switches make nps listen on the public port itself and forward the traffic to the VPN daemon on this host (or the address you type). No npc and no tunnel involved: once enabled, clients dial this server's public address directly.</en-US>
+	</lang>
+	<lang id="info-vpnservicetarget">
+		<zh-CN>格式 端口=目标，一行一个；端口不改就填 host:port 之前的默认值即可。目标端口故意错开公网端口（+10000），这样守护进程不必去抢 443。</zh-CN>
+		<en-US>One per line as port=target. The default target is offset by 10000 so the daemon does not compete for the public port. Change it here if your daemon listens elsewhere.</en-US>
+	</lang>
+	<lang id="info-vpnserviceedge">
+		<zh-CN>数据面是 GRE / 原生 ESP，没有端口，用户态转发不了；请把 accel-pppd 或 strongSwan 直接装在公网边界机上。</zh-CN>
+		<en-US>The data plane is GRE or native ESP, which has no port and cannot be relayed in user space. Install accel-pppd or strongSwan on the public edge host instead.</en-US>
+	</lang>
+	<lang id="info-vpnservicegre">
+		<zh-CN>PPTP 的控制连接走 TCP 1723，但数据面是 GRE（IP 协议 47）；IPsec 的原生 ESP 是 IP 协议 50。两者都不是 TCP/UDP，nps 收不到这些报文，所以这两个协议只能由守护进程自己绑在公网地址上，页面里不给启用按钮。</zh-CN>
+		<en-US>PPTP uses TCP 1723 for control but GRE (IP protocol 47) for data, and native IPsec uses ESP (IP protocol 50). Neither is TCP or UDP, so nps never sees those packets: those protocols must be bound to the public address by the daemon itself, which is why they have no enable button.</en-US>
+	</lang>
+	<lang id="info-vpnservicebackend">
+		<zh-CN>启用前先在本机装好守护进程并把它的监听端口改成上表的目标端口：SSTP / L2TP / PPTP 用 accel-pppd，IKEv2 / IPsec 用 strongSwan。守护进程若还占着 443 / 1701，nps 会因为端口被占用而起不来。</zh-CN>
+		<en-US>Install the daemon first and point its listen port at the target shown above: accel-pppd for SSTP / L2TP / PPTP, strongSwan for IKEv2 / IPsec. If the daemon still holds 443 / 1701, nps will fail to bind.</en-US>
+	</lang>
+	<lang id="info-vpnservicecert">
+		<zh-CN>SSTP 与 IKEv2 需要证书，客户端连的域名必须出现在证书 SAN 里；证书挂在守护进程上，nps 只转发字节流，不参与 TLS 握手。</zh-CN>
+		<en-US>SSTP and IKEv2 need a certificate whose SAN contains the name clients dial. The certificate belongs to the daemon; nps only forwards bytes and never joins the TLS handshake.</en-US>
+	</lang>
 	<lang id="word-vpnstep1">
 		<zh-CN>① 选择协议</zh-CN>
 		<en-US>1. Pick a protocol</en-US>

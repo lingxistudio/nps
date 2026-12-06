@@ -24,8 +24,8 @@ NPS is a lightweight, high-performance, powerful **intranet penetration** proxy 
 - Domain name resolution has functions such as custom headers, 404 page configuration, host modification, site protection, URL routing, and pan-resolution.
 - Multi-user and user registration support on server.
 - The socks tunnel accepts SOCKS5, SOCKS4 and SOCKS4a on the same port.
-- Built-in VPN deployment planner: decides how SOCKS5 / PPTP / L2TP / IPsec / IKEv2 / SSTP has to be deployed — tunnel-capable protocols get a tunnel list, GRE / native ESP get an accel-pppd / strongSwan config instead.
-- A `VPN services` page in the admin UI renders that plan: pick a protocol, fill in the pool and accounts, get the tunnel list, config files and client settings; tunnel-capable protocols link straight to a pre-filled tunnel form.
+- Built-in VPN server: SOCKS5 / PPTP / L2TP / IPsec / IKEv2 / SSTP. Flip a switch and nps listens on the public ports of the server, handing traffic to the local accel-pppd / strongSwan — no npc, no tunnel.
+- Five admin tabs for VPN: overview, server-side VPN (switches, connections, traffic), accounts (multiple), online clients, and deployment plan (config plus steps; the tunnel path is only for a daemon on another intranet host).
 
 **Didn't find the feature you want? It doesn't matter, click [Enter the document](https://ehang-io.github.io/nps/) to find it!**
 
@@ -161,37 +161,42 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/tunnels \
 Point the client at `server:1080` (`socks5h://` when the name must be resolved remotely); the exit is the intranet of the client the tunnel is bound to.
 
 ### VPN servers (SOCKS5 / PPTP / L2TP / IPsec / IKEv2 / SSTP)
-`nps` still is not a VPN protocol stack — GRE and native ESP are neither TCP nor UDP, and a tunnel has no envelope for them — but it does work out how each protocol has to be deployed and generates the server config for you.
+`nps` serves the VPN itself: flip a switch in the admin UI and it listens on the public port of this machine, handing traffic to the local accel-pppd / strongSwan. No npc, no tunnel — clients dial this server's public address.
+
+`nps` still is not a VPN protocol stack — GRE and native ESP are neither TCP nor UDP, so user space never sees those packets — but "who listens and who terminates" is handled by the server instead of being delegated to you.
 
 #### Five minute quick start
 
-To get a VPN running, three steps, everything else keeps its default:
+1. **Install the daemon**: accel-pppd (SSTP / L2TP) or strongSwan (IKEv2) on this host, listening on "public port + 10000" (443 → 10443) so it does not compete with nps for 443.
+2. **Add an account**: **Tunnel management → VPN services → Accounts**, type a username and a password (8+ characters) and save.
+3. **Flip the switch**: open **Server-side VPN** and press *Enable* on SSTP. Port and target are pre-filled (`443` → `127.0.0.1:10443`); edit that field to change them, one `port=target` per line.
+4. **Connect**: clients dial this server's public IP or domain. The certificate lives on the daemon and its SAN must contain the name clients use.
 
-1. **Add an account**: **Tunnel management → VPN services → Accounts**, type a username and a password (8+ characters) and save. Add as many as you like, optionally scoped to one protocol.
-2. **Generate a plan**: switch to **Deployment plan**, click a protocol (pick the one marked *recommended* — SSTP — if unsure), type the address clients will dial (e.g. `vpn.example.com`) and press "Generate plan".
-3. **Copy the result**: the right column answers everything in order — which tunnel to create, what the client types, what to run on the edge host, and which traps to avoid. "Create tunnel" jumps to a pre-filled form; "Copy" takes a config file as is.
+Filled in for you: the pool (`192.168.100.0/24`), the pushed DNS (`1.1.1.1,8.8.8.8`) and the report URL/key (this admin address plus `api_key`). Open **Advanced options** to change them.
 
-Three things are filled in for you: the client address pool (`192.168.100.0/24`), the pushed DNS (`1.1.1.1,8.8.8.8`), and the report URL and key (this admin address plus `api_key` from `nps.conf`). Open **Advanced options** to change any of them.
+#### Server-side relay vs. deployment plan
 
-The only thing you must prepare is the **edge host**: SSTP / L2TP need accel-pppd on an intranet Linux box, IKEv2 / IPsec need strongSwan. SOCKS5 needs nothing — `nps` is the server.
+- **Server-side VPN** tab: use it when the daemon runs on this machine. nps listens on the public port and forwards to `127.0.0.1:port+10000`. PPTP and native IPsec have no switch here because GRE / ESP has no port to relay.
+- **Deployment plan** tab: use it to generate the accel-pppd / strongSwan config and steps, or when the daemon lives on **another intranet host** — only then does an npc-carried tunnel land the traffic.
 
-Admin entrance: **Tunnel management → VPN services**, in four tabs:
+Admin entrance: **Tunnel management → VPN services**, five tabs:
 
 | Tab | Purpose |
 | --- | --- |
-| Overview | online clients, enabled accounts, session traffic, protocol transport matrix |
-| Accounts | add / disable / reset password / delete, optionally scoped to a single protocol |
-| Online clients | who is connected, from which address, which tunnel address, uptime, up/down and rate |
-| Deployment plan | pick a protocol, get tunnels, server config, session report script and steps |
+| Overview | online clients, enabled accounts, session traffic, protocol matrix |
+| Server-side VPN | **switch each protocol on for this host**, see ports, connections and traffic |
+| Accounts | add / disable / reset password / delete, scoped to a protocol if you want |
+| Online clients | who is connected, from where, which tunnel address, uptime, up/down |
+| Deployment plan | generate config and report script, or land on another intranet host |
 
-| Protocol | Data plane | How it is carried | Server implementation |
+| Protocol | Data plane | Server-side relay | Server implementation |
 | --- | --- | --- | --- |
-| `socks5` | SOCKS5 / SOCKS4 / SOCKS4a (TCP) | one `mode=socks5` tunnel, terminated by `nps` itself | built into nps, nothing to deploy |
-| `sstp` | PPP over TLS (TCP 443) | one `mode=tcp` tunnel | accel-pppd |
-| `ikev2` | IKE UDP 500 + ESP over UDP 4500 | two `mode=udp` tunnels | strongSwan |
-| `l2tp` | L2TP UDP 1701 + IPsec NAT-T 4500 | three `mode=udp` tunnels | accel-pppd + strongSwan |
-| `pptp` | GRE (IP protocol 47) | not tunnelable, edge only | accel-pppd |
-| `ipsec` | native ESP (IP protocol 50) | not tunnelable, edge only | strongSwan |
+| `socks5` | SOCKS5 / SOCKS4 / SOCKS4a (TCP) | terminated by `nps` itself | built in |
+| `sstp` | PPP over TLS (TCP 443) | listen 443 → `127.0.0.1:10443` | accel-pppd |
+| `ikev2` | IKE UDP 500 + ESP over UDP 4500 | listen 500 / 4500 and forward | strongSwan |
+| `l2tp` | L2TP UDP 1701 + IPsec NAT-T 4500 | listen 1701 / 500 / 4500 and forward | accel-pppd + strongSwan |
+| `pptp` | GRE (IP protocol 47) | control only, data cannot be relayed | accel-pppd on the edge host |
+| `ipsec` | native ESP (IP protocol 50) | cannot be relayed | strongSwan on the edge host |
 
 Accounts live in `conf/vpn_accounts.json` (mode `0600`) and passwords never come back out: the page and the API only report "set", never the plaintext.
 
@@ -277,6 +282,18 @@ Notes:
 - **Source limit**: `ai_proxy_allow_ip` accepts single ips, CIDR and prefix wildcards. Leaving both empty lets anyone spend your quota.
 - **Admin page**: listen address, upstream, whether a token is set, total / failed / in flight requests and token usage, plus per request client ip, model, status and duration (refreshed every 5 s).
 - **Port conflicts**: a port that cannot be bound only logs one line; the rest of nps keeps running. Without `ai_proxy_port` nothing is started at all.
+
+#### Can it sign in with a Gemini account instead of an API key?
+
+No, only API keys are supported. Not because nobody wrote it, but because that path does not hold up:
+
+- The Gemini web app and Gemini Code Assist authenticate a personal Google account with OAuth against **private endpoints** such as `cloudcode-pa.googleapis.com`, which is not a public API. Reusing it means copying gemini-cli's client_id, User-Agent and request shape — impersonating an official client.
+- That violates Google's terms, and the endpoints, fields and quotas can change at any time, so an in-tree implementation would break periodically. The quota belongs to a personal subscription; proxying it for several people can trip risk controls and get the account limited.
+- `nps` is a tunnelling tool. Baking a login flow that expires with someone else's client release, and carries terms risk, into the core program is the wrong trade.
+
+If you really want to spend a personal subscription, run an OAuth → OpenAI adapter on your own machine and point `ai_proxy_upstream` at it: `nps` only forwards, never signs in, and a dead adapter cannot affect tunnelling. The terms still apply — evaluate that yourself.
+
+The supported route stays an API key: create one in AI Studio (there is a free tier) and put it in `ai_proxy_key`, or point `ai_proxy_upstream` at Vertex AI and authenticate the GCP way.
 
 ### Configuration
 - After the client connects, configure the corresponding penetration service in the web.

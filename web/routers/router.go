@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"ehang.io/nps/server/aiproxy"
+	"ehang.io/nps/server/vpn"
 	"ehang.io/nps/web/controllers"
 	"github.com/astaxie/beego"
 	"github.com/astaxie/beego/context"
@@ -27,6 +28,8 @@ var vpnAccountWrites = [][2]string{
 	{"/vpn/account/toggle", "AccountToggle"},
 	{"/vpn/account/password", "AccountPassword"},
 	{"/vpn/account/delete", "AccountDelete"},
+	{"/vpn/service/save", "ServiceSave"},
+	{"/vpn/service/remove", "ServiceRemove"},
 }
 
 func Init() {
@@ -69,6 +72,9 @@ func Init() {
 	// AI 反代起在独立端口，挂在 web 端口之外；未配置 ai_proxy_port 时什么都不做。
 	// 端口被占用只打日志，不影响后台与隧道。
 	aiproxy.StartFromConfig()
+	// 上次标记为启用的 VPN 服务端入口重新拉起来。单个端口绑不上只打日志，
+	// 不能因为一个 VPN 入口让整个后台起不来。
+	vpn.GetServices().Restore()
 }
 
 // apiNamespace 注册 /api/v1 下的全部路由。

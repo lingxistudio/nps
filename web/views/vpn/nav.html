@@ -5,6 +5,10 @@
                 <a href="{{.web_base_url}}/vpn/index"><i class="fa fa-th-large"></i>
                     <span langtag="word-vpnoverview"></span></a>
             </li>
+            <li class="{{if eq "services" .vpnTab}}active{{end}}">
+                <a href="{{.web_base_url}}/vpn/services"><i class="fa fa-server"></i>
+                    <span langtag="word-vpnservices"></span></a>
+            </li>
             <li class="{{if eq "accounts" .vpnTab}}active{{end}}">
                 <a href="{{.web_base_url}}/vpn/accounts"><i class="fa fa-users"></i>
                     <span langtag="word-vpnaccounts"></span></a>

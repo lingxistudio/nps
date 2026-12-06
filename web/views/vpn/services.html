@@ -1,0 +1,104 @@
+﻿<div class="wrapper wrapper-content animated fadeInRight">
+    {{template "vpn/nav.html" .}}
+
+    <div class="row">
+        <div class="col-lg-12">
+            {{if .err}}
+            <div class="alert alert-danger">{{.err}}</div>
+            {{end}}
+            {{if eq true .saved}}
+            <div class="alert alert-success" langtag="info-vpnsaved"></div>
+            {{end}}
+
+            <div class="ibox float-e-margins">
+                <div class="ibox-title">
+                    <h5 langtag="word-vpnservices"></h5>
+                </div>
+                <div class="ibox-content">
+                    <p class="small text-muted" langtag="info-vpnservicesintro"></p>
+
+                    <table class="table table-bordered table-sm">
+                        <thead>
+                        <tr>
+                            <th langtag="word-scheme"></th>
+                            <th langtag="word-vpnservicestate"></th>
+                            <th langtag="word-serverport"></th>
+                            <th langtag="word-vpnservicetarget"></th>
+                            <th langtag="word-vpnflowhistory"></th>
+                            <th></th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        {{range .services}}
+                        <tr>
+                            <td>
+                                <strong langtag="{{.TitleKey}}">{{.Title}}</strong>
+                                <div class="small text-muted" langtag="{{.SceneKey}}">{{.Scene}}</div>
+                            </td>
+                            <td>
+                                {{if eq true .Running}}
+                                <span class="label label-primary" langtag="word-vpnserviceon"></span>
+                                {{else if eq true .Relayable}}
+                                <span class="label label-default" langtag="word-vpnserviceoff"></span>
+                                {{else}}
+                                <span class="label label-warning" langtag="word-vpnserviceedge"></span>
+                                {{end}}
+                            </td>
+                            <td><code>{{.PortsText}}</code></td>
+                            <td>
+                                {{if eq true .Relayable}}
+                                <form method="post" action="{{$.web_base_url}}/vpn/service/save" class="form-inline">
+                                    <input type="hidden" name="protocol" value="{{.Protocol}}">
+                                    <input type="hidden" name="enabled" value="{{if eq true .Running}}0{{else}}1{{end}}">
+                                    <input class="form-control input-sm" type="text" name="targets"
+                                           style="width:15em" value="{{.Targets}}"
+                                           placeholder="port=host:port">
+                                    {{if eq true .Running}}
+                                    <button class="btn btn-white btn-xs" type="submit"
+                                            langtag="word-vpnservicestop"></button>
+                                    {{else}}
+                                    <button class="btn btn-primary btn-xs" type="submit"
+                                            langtag="word-vpnservicestart"></button>
+                                    {{end}}
+                                </form>
+                                <div class="small text-muted m-t-xs" langtag="info-vpnservicetarget"></div>
+                                {{else}}
+                                <span class="small text-muted" langtag="info-vpnserviceedge"></span>
+                                {{end}}
+                            </td>
+                            <td class="small">
+                                {{if eq true .Relayable}}
+                                <span langtag="word-vpnconns"></span> {{.Conns}} /
+                                <span langtag="word-vpnrx"></span> {{.RxBytes}}B /
+                                <span langtag="word-vpntx"></span> {{.TxBytes}}B
+                                {{else}}<span class="text-muted">n/a</span>{{end}}
+                            </td>
+                            <td>
+                                {{if eq true .Running}}
+                                <form method="post" action="{{$.web_base_url}}/vpn/service/remove">
+                                    <input type="hidden" name="protocol" value="{{.Protocol}}">
+                                    <button class="btn btn-danger btn-xs" type="submit"
+                                            langtag="word-vpndelete"></button>
+                                </form>
+                                {{end}}
+                            </td>
+                        </tr>
+                        {{end}}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="ibox float-e-margins">
+                <div class="ibox-title">
+                    <h5 langtag="word-vpnservicenotes"></h5>
+                </div>
+                <div class="ibox-content small">
+                    <p langtag="info-vpnservicegre"></p>
+                    <p langtag="info-vpnservicebackend"></p>
+                    <p class="m-b-none" langtag="info-vpnservicecert"></p>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>

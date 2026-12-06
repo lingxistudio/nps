@@ -44,6 +44,23 @@
                             </span>
                         </div>
 
+                        <div class="form-group">
+                            <label class="control-label" langtag="word-vpnclienttarget"></label>
+                            {{if .clients}}
+                            <select class="form-control" name="client_id">
+                                {{range .clients}}
+                                <option value="{{.Id}}" {{if .Selected}}selected{{end}}>{{.Id}} · {{.Label}}</option>
+                                {{end}}
+                            </select>
+                            <span class="help-block small m-b-none" langtag="info-vpnclienttarget"></span>
+                            {{else}}
+                            <div class="alert alert-warning small m-b-none">
+                                <span langtag="info-vpnnoclient"></span>
+                                <a class="m-l-xs" href="{{.web_base_url}}/client/add" langtag="word-goaddclient"></a>
+                            </div>
+                            {{end}}
+                        </div>
+
                         <details class="ly-advanced">
                             <summary langtag="word-vpnadvanced"></summary>
                             <p class="small text-muted m-b-sm" langtag="info-vpnadvanced"></p>
@@ -107,12 +124,69 @@
                             <button class="btn btn-success" type="submit">
                                 <i class="fa fa-fw fa-check-circle"></i> <span langtag="word-generateplan"></span>
                             </button>
+                            <button class="btn btn-primary" type="submit" name="do" value="create">
+                                <i class="fa fa-fw fa-plus-circle"></i> <span langtag="word-generatecreate"></span>
+                            </button>
+                            <p class="help-block small m-t-sm m-b-none" langtag="info-vpncreatehint"></p>
                         </div>
                     </form>
                 </div>
             </div>
         </div>
         <div class="col-lg-7">
+            {{if .create}}
+            <div class="ibox float-e-margins">
+                <div class="ibox-title">
+                    <h5 langtag="word-vpncreateresult"></h5>
+                </div>
+                <div class="ibox-content">
+                    {{if .create.Err}}
+                    <div class="alert alert-danger m-b-none">{{.create.Err}}</div>
+                    {{else}}
+                    <p class="small">
+                        <span class="label label-primary" langtag="word-vpncreated"></span> {{.create.Created}}
+                        <span class="label label-default m-l-md" langtag="word-vpnexists"></span> {{.create.Exists}}
+                        <span class="label label-danger m-l-md" langtag="word-vpncreatefailed"></span> {{.create.Failed}}
+                    </p>
+                    <table class="table table-bordered table-sm">
+                        <thead>
+                        <tr>
+                            <th langtag="word-scheme"></th>
+                            <th langtag="word-serverport"></th>
+                            <th langtag="word-vpncreatestate"></th>
+                            <th langtag="word-remark"></th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        {{range .create.Results}}
+                        <tr>
+                            <td><code>{{.Mode}}</code></td>
+                            <td>{{.Port}}</td>
+                            <td>
+                                {{if eq .State "created"}}
+                                <span class="label label-primary" langtag="word-vpncreated"></span>
+                                {{else if eq .State "exists"}}
+                                <span class="label label-default" langtag="word-vpnexists"></span>
+                                {{else}}
+                                <span class="label label-danger" langtag="word-vpncreatefailed"></span>
+                                <span class="small text-danger">{{.Detail}}</span>
+                                {{end}}
+                            </td>
+                            <td class="small">{{.Detail}}</td>
+                        </tr>
+                        {{end}}
+                        </tbody>
+                    </table>
+                    <p class="small m-b-none">
+                        <span langtag="word-vpntunnellist"></span>：
+                        <a href="{{.web_base_url}}/index/tcp" langtag="scheme-tcp"></a>
+                        <a class="m-l-sm" href="{{.web_base_url}}/index/udp" langtag="scheme-udp"></a>
+                        <a class="m-l-sm" href="{{.web_base_url}}/index/socks5" langtag="scheme-socks5"></a>
+                    </p>
+                    {{end}}
+                </div>
+            </div>
+            {{end}}
             {{if .plan}}
             <div class="ibox float-e-margins">
                 <div class="ibox-title">

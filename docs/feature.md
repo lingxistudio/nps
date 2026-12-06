@@ -756,6 +756,47 @@ DNS、证书名、PSK、账号、上报地址、上报密钥。用过 nps 的人
 API 行为不变：`/api/v1/vpn/plan` 仍按传入参数生成，`report_key` 为空时由服务端补 `api_key`。
 `/api/v1/vpn/protocols` 的响应多了 `scene` 与 `recommended` 两个字段，属于纯增量。
 
+### 0.36.0：VPN 改由服务端直接提供
+
+用户反馈「vpn 是让服务端提供的，不是客户端要创建 vpn」。这句话说清了 0.30～0.35 的方向错了：
+那些版本把 VPN 做成「给内网 VPN 服务端开一条隧道」，于是管理员必须先到「新建隧道」页
+一条条填端口和目标，还得手填客户端 ID。VPN 本来就是服务端该给的能力，让用户搬运端口
+等于把实现细节推给了用户。
+
+改动分两层。
+
+**第一层：nps 直接在服务端监听（`server/vpn/relay.go`、`service_store.go`）**
+
+- `RelayService` / `RelayPort` 落盘到 `conf/vpn_services.json`，页面上的开关只做两件事：
+  改配置 + `Relay().Start()`；`Start` 失败会回滚配置，不会出现「页面显示已启用、实际没监听」。
+- 数据面：TCP 用 `io.Copy` 双向直通（SSTP 是长连接，不能靠超时收尾）；UDP 按客户端地址
+  建会话，回包写回原地址，静默 120 秒由 sweeper 连 socket 一起回收。
+- 目标端口默认「公网端口 + 10000」（`DefaultTarget`）：nps 占 443，accel-pppd 就别再抢 443。
+  页面可以按 `端口=目标` 一行一个改，也允许换成非标准端口（443 常被 nginx 占着）。
+- `CanRelay` 要求数据面全部是 TCP/UDP：PPTP 有控制端口 1723 但数据面 GRE 没有端口，
+  只判断「有没有端口」会误判成可中继，所以逐个端口检查 `Port > 0`。
+  PPTP 与原生 IPsec 因此不给启用按钮，`Save` 直接拒绝并说明要装在边界机上。
+- 启动时 `Restore()` 把上次启用的入口重新拉起来；单个端口绑不上只打一行日志，
+  不能因为一个 VPN 入口让整个后台起不来。
+
+**第二层：隧道那条路保留，但不再是主路径**
+
+`index/add` 的客户端字段改成下拉（`clientSelectOptions`，显示 `ID · 备注`），
+`tunnelAddURL` 补 `client_id`；部署页多了「生成并创建隧道」（`do=create`，幂等：
+同类型同端口已存在就跳过，`AddTask` 失败会把刚写进 `tasks.json` 的那条删掉）。
+这条路径用于「VPN 守护进程在另一台内网机器上」，由 npc 落地。
+
+管理页新增「服务端 VPN」标签页（`views/vpn/services.html`），列出六个协议、
+默认端口、是否在监听、连接数与上下行累计，以及每个协议一句适用场景。
+
+验证：单元测试用真实 socket 覆盖 TCP 双向转发、UDP 会话复用与回包、`CanRelay` 对
+GRE/ESP 的拒绝、服务表启用/停用/重载、PPTP/IPsec 被拒；进程级验证启用 SSTP（18443
+→ 127.0.0.1:28443），本机 echo 对端收到并回显，停用后端口关闭，重启后自动恢复监听。
+
+顺带在 README 里补了「能不能用 Gemini 账号登录而不是 API Key」：不支持，只认 API Key，
+原因与替代做法（外部 OAuth 适配层指向 `ai_proxy_upstream`）写在 AI 反代章节。
+
+
 
 
 

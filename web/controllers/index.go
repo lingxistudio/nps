@@ -103,6 +103,18 @@ func (s *IndexController) Add() {
 	if s.Ctx.Request.Method == "GET" {
 		s.Data["type"] = s.getEscapeString("type")
 		s.Data["client_id"] = s.getEscapeString("client_id")
+		// 客户端 ID 不是 1..N 连续，手填极易落空并换回「未找到客户端」，
+		// 因此这里直接给下拉；链接带了 client_id 就选中它。
+		// 子账号只能给自己名下的客户端建隧道，下拉也只给它那一个。
+		onlyClient := 0
+		if s.Data["isAdmin"] != true {
+			if id, ok := s.GetSession("clientId").(int); ok {
+				onlyClient = id
+			}
+		}
+		clients := clientSelectOptions(s.getEscapeString("client_id"), onlyClient)
+		s.Data["clients"] = clients
+		s.Data["selected_client"] = selectedClientId(clients)
 		// VPN 页面会带着 port/target 跳过来，预填好省得手抄
 		s.Data["port"] = s.getEscapeString("port")
 		s.Data["target"] = s.getEscapeString("target")

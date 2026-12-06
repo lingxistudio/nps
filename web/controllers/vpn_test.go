@@ -44,18 +44,27 @@ func TestPortsText(t *testing.T) {
 	}
 }
 
-// 新建链接必须带上 mode/port/target，否则跳过去表单是空的
+// 新建链接必须带上 mode/port/target/client_id，否则跳过去表单是空的、
+// 客户端下拉退回第一个，用户点了「新建」却落到别的节点上
 func TestTunnelAddURL(t *testing.T) {
 	link := tunnelAddURL("/nps", vpn.TunnelSpec{
 		Mode:   "udp",
 		Port:   4500,
 		Target: "10.0.0.5:4500",
 		Remark: "IKEv2 NAT-T",
-	})
-	for _, want := range []string{"/nps/index/add?", "type=udp", "port=4500", "target=10.0.0.5%3A4500"} {
+	}, 7)
+	for _, want := range []string{"/nps/index/add?", "type=udp", "port=4500", "target=10.0.0.5%3A4500", "client_id=7"} {
 		if !strings.Contains(link, want) {
 			t.Errorf("link %q missing %q", link, want)
 		}
+	}
+}
+
+// 没有客户端时不能拼出 client_id=0，否则 add 页会预选一个不存在的 ID
+func TestTunnelAddURLOmitsZeroClient(t *testing.T) {
+	link := tunnelAddURL("", vpn.TunnelSpec{Mode: "tcp", Port: 443}, 0)
+	if strings.Contains(link, "client_id") {
+		t.Fatalf("link %q should not carry client_id", link)
 	}
 }
 
