@@ -234,6 +234,7 @@ The report URL and key need no hand editing: the plan writes **the admin address
 strongSwan has no `ip-up` hook, so IKEv2/IPsec clients have to be polled on the edge host (`swanctl --list-sas`) and POSTed to the same endpoint; the plan says so in its warnings.
 
 - **Certificate SAN**: SSTP and IKEv2 certificates must cover the address the client connects to, otherwise Windows reports an invalid certificate and gives up.
+- **443 already owned by nps itself**: `http_proxy_port` / `https_proxy_port` in `nps.conf` listen on 80/443 by default, which is mutually exclusive with a VPN entry on the same port. With the defaults, enabling 443 is rejected outright and names the config key that owns it (on Windows it is nastier: both binds succeed, the page says enabled, and the client handshake hangs). Either blank those two keys or move the VPN to another port.
 - **PPTP with only 1723 open**: GRE has no port, so the firewall must allow IP protocol 47 as well, or you get "dial-up succeeded but nothing loads".
 - **IKEv2 with only 500 mapped**: clients behind NAT always use NAT-T, so a missing 4500 means phase 1 succeeds and no data flows.
 
@@ -247,6 +248,7 @@ The generated config is already tuned for "leave it running":
 - **accel-pppd**: `verbose=0` (session logging gets expensive past a few hundred connections — flip it to 1 only while debugging); `thread-count` defaults to 4, drop it to 2 on a small box serving a few dozen clients; `single-session=replace` replaces the old session when an account dials twice, use `allow` (or one account per device) if devices share an account.
 - **Tunnel side**: `mode=udp` keeps one session per source address and reclaims it after 120 idle seconds; each task caps concurrently processed datagrams (1024) and drops the excess, which is normal UDP behaviour, so goroutines cannot grow with traffic. **Do not disable the client's NAT-T keepalive** (Windows and strongSwan send one every 20~30s): once the SA is up the data plane can stay silent for a long time, and without keepalives the mapping is reclaimed and the client has to reconnect.
 - **Fixed in 0.30.0**: any connection that went quiet for 5 seconds used to be torn down by the client-side tail logic — idle SSH/RDP/database sessions and UDP tunnel mappings alike. Now the idle cleanup only kicks in after one direction has actually ended, so silence no longer means disconnect.
+- **Server-side relay (0.36.1)**: forwarded TCP connections carry a 30s keepalive; when one direction ends the half-close is propagated and the other direction gets up to 30 seconds to drain, so the last reply of a PPP shutdown handshake is no longer truncated; concurrent TCP connections are capped at 2048 across all entries and the excess is reset, so port scans cannot grow goroutines without bound; when the daemon is not running the log asks whether `accel-pppd / strongSwan` is listening on that port.
 - The plan's `steps` include a `logrotate` config: `/var/log/accel-ppp` fills the disk if it is never rotated.
 
 ### AI reverse proxy (OpenAI API, Gemini upstream)

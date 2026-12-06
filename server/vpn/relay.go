@@ -32,6 +32,15 @@ const (
 	relayBackendOffset = 10000
 )
 
+// relayMaxTCPConns 是同时在转的 TCP 连接上限（所有入口合计）。公网端口被扫是常态，
+// 没有上限时每条连接都会开一对 goroutine + 两块 32KB 缓冲。变量而非常量，
+// 用例里要调小才能验证。
+var relayMaxTCPConns int64 = 2048
+
+// relayDrainTimeout 是一个方向结束后，等另一个方向收尾的上限。
+// 客户端半关到守护进程回完最后一段通常只要几十毫秒，留宽一点给慢链路。
+const relayDrainTimeout = 30 * time.Second
+
 // DefaultTarget 给出某个公网端口的默认转发目标。
 // 让守护进程用 10500/11701 这类端口，nps 才能占住公网的标准端口。
 func DefaultTarget(port int) string {
@@ -90,6 +99,9 @@ type relayManager struct {
 	mu        sync.RWMutex
 	listeners map[string][]*relayListener // key 是协议名
 	stats     map[string]*relayStats
+	// tcpConns 是当前正在转的 TCP 连接数，dropped 是被上限放掉的累计数
+	tcpConns int64
+	dropped  int64
 }
 
 var relays = &relayManager{
@@ -251,13 +263,40 @@ func (l *relayListener) isClosed() bool {
 	}
 }
 
+// acquireTCP 占一个转发的名额。超限时按 RST 放掉，客户端能立刻看出是被限流，
+// 而不是「拨号成功、一条数据都不回」这种最难查的状态。
+func (m *relayManager) acquireTCP() bool {
+	cur := atomic.AddInt64(&m.tcpConns, 1)
+	if cur > atomic.LoadInt64(&relayMaxTCPConns) {
+		atomic.AddInt64(&m.tcpConns, -1)
+		// 被扫时每秒可能上千条，只在每 100 条时记一行，别把日志刷满
+		if dropped := atomic.AddInt64(&m.dropped, 1); dropped%100 == 1 {
+			logs.Warn("vpn relay: tcp conns reached the limit %d, %d conn(s) dropped so far", relayMaxTCPConns, dropped)
+		}
+		return false
+	}
+	return true
+}
+
 // pipeTCP 把一条 TCP 连接接到 target 上。SSTP 是长连接（TLS 隧道一直挂着），
-// 所以这里不能用超时收尾，只能等任一侧真的结束。
+// 所以不能用空闲超时收尾，只能等方向真的结束。
 func (m *relayManager) pipeTCP(stat *relayStats, l *relayListener, c net.Conn) {
+	if !m.acquireTCP() {
+		if tc, ok := c.(*net.TCPConn); ok {
+			_ = tc.SetLinger(0)
+		}
+		_ = c.Close()
+		return
+	}
+	defer func() { atomic.AddInt64(&m.tcpConns, -1) }()
 	defer c.Close()
-	up, err := net.DialTimeout("tcp", l.target, 10*time.Second)
+
+	// KeepAlive 是长连接的命门：SSTP 建成后可以长时间没有数据，
+	// 没有探测就发现不了对端已经掉电或 NAT 映射早就超时。
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	up, err := dialer.Dial("tcp", l.target)
 	if err != nil {
-		logs.Warn("vpn service dial %s: %v", l.target, err)
+		logs.Warn("vpn service: cannot reach %s (%v); is accel-pppd / strongSwan listening on that port?", l.target, err)
 		return
 	}
 	defer up.Close()
@@ -268,14 +307,35 @@ func (m *relayManager) pipeTCP(stat *relayStats, l *relayListener, c net.Conn) {
 	go func() {
 		n, _ := io.Copy(up, c)
 		atomic.AddInt64(&stat.txBytes, n)
+		closeWrite(up)
 		done <- struct{}{}
 	}()
 	go func() {
 		n, _ := io.Copy(c, up)
 		atomic.AddInt64(&stat.rxBytes, n)
+		closeWrite(c)
 		done <- struct{}{}
 	}()
-	<-done
+
+	select {
+	case <-done:
+	case <-l.done:
+		return
+	}
+	// 一个方向结束不等于两端都没话说：客户端半关之后，守护进程往往还要在
+	// 关闭握手里回最后一段。这里立刻返回会把那段回包截掉（0.36.1 之前就是这样）。
+	select {
+	case <-done:
+	case <-l.done:
+	case <-time.After(relayDrainTimeout):
+	}
+}
+
+// closeWrite 只关写方向，读方向留给对端收尾；非 TCP 连接（测试里的 pipe）直接跳过
+func closeWrite(c net.Conn) {
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.CloseWrite()
+	}
 }
 
 // udpSession 是「一个客户端地址 → 一条到 target 的连接」的映射。

@@ -796,6 +796,48 @@ GRE/ESP 的拒绝、服务表启用/停用/重载、PPTP/IPsec 被拒；进程�
 顺带在 README 里补了「能不能用 Gemini 账号登录而不是 API Key」：不支持，只认 API Key，
 原因与替代做法（外部 OAuth 适配层指向 `ai_proxy_upstream`）写在 AI 反代章节。
 
+### 0.36.1：服务端直通的三处硬伤
+
+0.36.0 的直通层写完只测了 echo 对端，换成真实 TLS 一跑就露出三个问题。
+
+**一、TCP 半关把回包截掉（`server/vpn/relay.go`）**
+
+`pipeTCP` 原来是「任一方向 `io.Copy` 返回就 `return`」，两个 `defer Close()` 立刻把两条连接
+关掉。PPP 断开时客户端先半关写方向，守护进程还在关闭握手里回最后一段——这段会被截掉。
+现在一个方向结束后先 `CloseWrite` 对端（把半关传播过去），再等另一个方向收尾，最多等
+`relayDrainTimeout`（30 秒）。
+
+改之前先写了用例 `TestRelayTCPHalfCloseDrain`：客户端写一段、`CloseWrite`，后端读完 EOF 回
+`bye`。旧代码读到的是 `EOF`（回包丢了），改完读到 `bye`。这不是推理出来的，是先红后绿跑出来的。
+
+**二、公网端口被扫没有上限**
+
+每条 TCP 会开一对 goroutine 加两块 32KB 缓冲。加了 `relayMaxTCPConns`（默认 2048，所有入口合计），
+超限的连接先 `SetLinger(0)` 再关——客户端立刻拿到 RST，而不是「拨号成功、一条数据不回」。
+被扫时日志每 100 条记一行，不会把磁盘写满。用例 `TestRelayTCPConnectionLimit` 把上限调到 1 验证。
+
+**三、443 被 nps 自己的域名代理占着，页面却显示「已启用」**
+
+这是进程级验证时撞出来的：默认 `nps.conf` 里 `https_proxy_port=443`，VPN 入口也要 443，
+Windows 上两边都能 bind 成功，流量全被 https 代理接走，客户端握手直接卡住。
+
+现在 `Save` / `Restore` 先跑 `checkOwnPorts`：`web_port`、`http_proxy_port`、`https_proxy_port`、
+`bridge_port`、`p2p_port`（含 +1/+2）任一命中就拒绝，并说明是哪一个配置项占的、该怎么办。
+用例 `TestServiceStoreRejectsOwnPort` 覆盖；进程级验证里把 `https_proxy_port=443` 打开后，
+日志变成 `cannot start ... https_proxy_port`，且不再出现 `vpn service sstp listening`。
+
+顺带修了 `conf/vpn_services.json` 带 UTF-8 BOM 时整表被丢掉的问题（记事本改过的文件就会这样），
+现在会先剥 BOM 再解析。用例 `TestServiceStoreReadsBOM`。
+
+另外补了 keepalive（`net.Dialer{KeepAlive: 30s}`）与「目标不可达」的可操作日志：
+守护进程没起时日志直接问「accel-pppd / strongSwan 是否在该端口监听」。
+
+**验证**：新增 `TestRelayTLSPassthrough` 用真实 `crypto/tls` 跑——客户端拿到的证书必须来自后端、
+安静 6 秒后同一连接还能收发、10 条并发 TLS 会话不串流。进程级用 `.codels/relay-tls-e2e.ps1`
+跑真实 `nps.exe` + `openssl s_server`：恢复监听、443→10443 TLS 透传、curl 用后端证书校验通过、
+空闲 25 秒后再连仍可用、端口冲突被拦下，7 项全过。
+
+
 
 
 

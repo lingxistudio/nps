@@ -6,16 +6,20 @@ package vpn
 // 免得出现「页面显示已启用、实际没在监听」这种最难查的状态。
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"ehang.io/nps/lib/common"
+	"github.com/astaxie/beego"
 	"github.com/astaxie/beego/logs"
 )
 
@@ -49,6 +53,9 @@ func NewServiceStore(path string) *ServiceStore {
 		return s
 	}
 	var list []RelayService
+	// 用记事本改过的 JSON 会带 UTF-8 BOM，直接 unmarshal 会把整张表丢掉，
+	// 表现成「重启后所有 VPN 入口都没了」
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	if err := json.Unmarshal(data, &list); err != nil {
 		logs.Warn("vpn services: %s is not readable, starting empty: %v", path, err)
 		return s
@@ -85,6 +92,45 @@ func (s *ServiceStore) Get(protocol string) (RelayService, bool) {
 	return svc, ok
 }
 
+// npsOwnPorts 列出 nps 自己已经在监听的端口。VPN 入口跟它们撞上就会「页面显示已启用、
+// 但流量被 nps 自己的域名代理 / 后台接管」，Windows 上两边还能双双 bind 成功，
+// 是最难查的一类故障，所以在启用前就拦下来。
+func npsOwnPorts() map[int]string {
+	out := make(map[int]string)
+	add := func(key, label string, extra int) {
+		v := strings.TrimSpace(beego.AppConfig.String(key))
+		if v == "" {
+			return
+		}
+		base, err := strconv.Atoi(v)
+		if err != nil || base <= 0 {
+			return
+		}
+		for i := 0; i <= extra; i++ {
+			out[base+i] = label
+		}
+	}
+	add("web_port", "后台管理 web_port", 0)
+	add("http_proxy_port", "域名代理 http_proxy_port", 0)
+	add("https_proxy_port", "域名代理 https_proxy_port", 0)
+	add("bridge_port", "客户端接入 bridge_port", 0)
+	// p2p 会占用 p2p_port ~ p2p_port+2 三个 UDP 端口
+	add("p2p_port", "p2p_port", 2)
+	return out
+}
+
+// checkOwnPorts 在真正监听前拦掉与 nps 自身端口冲突的入口
+func checkOwnPorts(protocol string, ports []RelayPort) error {
+	own := npsOwnPorts()
+	for _, p := range ports {
+		if label, ok := own[p.Port]; ok {
+			return fmt.Errorf("%s 想监听 %d，但这个端口已被 nps 自己占用（%s）；"+
+				"改一个端口，或者把配置里那一项留空之后重启 nps", protocol, p.Port, label)
+		}
+	}
+	return nil
+}
+
 // Save 写入配置并立即生效。Enabled 为 false 时只停监听、保留配置。
 // 监听起不来就把配置回滚到磁盘上的旧值，页面不会显示成已启用。
 func (s *ServiceStore) Save(protocol string, ports []RelayPort, enabled bool) error {
@@ -94,6 +140,11 @@ func (s *ServiceStore) Save(protocol string, ports []RelayPort, enabled bool) er
 	} else if enabled && !CanRelay(p) {
 		// GRE / 原生 ESP 没有端口，用户态收不到报文，只能让守护进程直接绑公网
 		return errors.New(p.Title + " 的数据面不是 TCP/UDP（GRE / 原生 ESP），nps 无法在服务端转发，请把服务端直接装在公网边界机上")
+	}
+	if enabled {
+		if err := checkOwnPorts(protocol, ports); err != nil {
+			return err
+		}
 	}
 	s.mu.Lock()
 	previous, had := s.services[protocol]
@@ -148,6 +199,11 @@ func (s *ServiceStore) Remove(protocol string) error {
 func (s *ServiceStore) Restore() {
 	for _, svc := range s.List() {
 		if !svc.Enabled || len(svc.Ports) == 0 {
+			continue
+		}
+		if err := checkOwnPorts(svc.Protocol, svc.Ports); err != nil {
+			// 配置改过（比如又把 https_proxy_port 打开了）时不能静默抢端口
+			logs.Error("vpn services: %s is enabled but cannot start: %v", svc.Protocol, err)
 			continue
 		}
 		if err := Relay().Start(svc.Protocol, svc.Ports); err != nil {
