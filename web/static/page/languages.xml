@@ -43,10 +43,6 @@
 		<zh-CN>SOCKS 代理</zh-CN>
 		<en-US>SOCKS 5</en-US>
 	</lang>
-	<lang id="scheme-shadowsocks">
-		<zh-CN>Shadowsocks 代理</zh-CN>
-		<en-US>Shadowsocks</en-US>
-	</lang>
 	<lang id="scheme-ftp">
 		<zh-CN>FTP 隧道</zh-CN>
 		<en-US>FTP</en-US>
@@ -665,10 +661,6 @@
 	<lang id="info-casesocks5">
 		<zh-CN>将公网服务器1.1.1.1的8003端口作为SOCKS5代理，访问内网任意设备或者资源。</zh-CN>
 		<en-US>Use port 8003 of public server 1.1.1.1 as Socks5 proxy to access any device or resource in the Intranet.</en-US>
-	</lang>
-	<lang id="info-caseshadowsocks">
-		<zh-CN>将公网服务器1.1.1.1的8388端口作为Shadowsocks代理，客户端用 aes-256-gcm 或 aes-128-gcm 连接。加密方式填在「认证用户名」，密码填在「认证密码」，两者都不参与账号认证。</zh-CN>
-		<en-US>Use port 8388 of public server 1.1.1.1 as a Shadowsocks proxy. Clients connect with aes-256-gcm or aes-128-gcm: put the method in the auth user field and the password in the auth password field, they are not used for account login.</en-US>
 	</lang>
 	<lang id="info-casetcp">
 		<zh-CN>通过公网服务器1.1.1.1的8001端口，连接内网机器10.1.50.101的22端口，实现SSH连接。</zh-CN>
@@ -1348,8 +1340,8 @@
 		<en-US>Rate (down / up)</en-US>
 	</lang>
 	<lang id="word-vpnplanform">
-		<zh-CN>部署参数</zh-CN>
-		<en-US>Deployment parameters</en-US>
+		<zh-CN>三步生成部署计划</zh-CN>
+		<en-US>Generate a plan in three steps</en-US>
 	</lang>
 	<lang id="word-vpnreporturl">
 		<zh-CN>会话上报地址</zh-CN>
@@ -1372,8 +1364,8 @@
 		<en-US>Create the tunnels on nps (only for protocols that can be proxied); PPTP and native IPsec must terminate on an edge host.</en-US>
 	</lang>
 	<lang id="info-vpnstepreport">
-		<zh-CN>边界机落盘上报脚本并填对地址与 api_key，这一页的在线客户端与流量就会有数据。</zh-CN>
-		<en-US>Drop the report script on the edge host with the right URL and api_key, then this page shows live clients and traffic.</en-US>
+		<zh-CN>边界机落盘上报脚本就能看到在线客户端与流量；地址和 api_key 会替你填进脚本，一般不用改。</zh-CN>
+		<en-US>Save the report script on the edge host to get live clients and traffic; the URL and api_key are filled in for you.</en-US>
 	</lang>
 	<lang id="info-vpnaccountrule">
 		<zh-CN>账号名只能用字母、数字与 _ . @ -；密码 8-64 位可打印字符，不能有空格。密码写入 accel-ppp 的 chap-secrets，不会回显。</zh-CN>
@@ -1406,6 +1398,174 @@
 	<lang id="info-vpnplanempty">
 		<zh-CN>左侧填好参数后点「生成部署计划」，隧道清单、配置文件与操作步骤会显示在这里。</zh-CN>
 		<en-US>Fill in the parameters and press "Generate plan"; tunnels, config files and steps will appear here.</en-US>
+	</lang>
+	<lang id="word-vpnstep1">
+		<zh-CN>① 选择协议</zh-CN>
+		<en-US>1. Pick a protocol</en-US>
+	</lang>
+	<lang id="word-vpnstep2">
+		<zh-CN>② 客户端要连的地址</zh-CN>
+		<en-US>2. Address clients dial</en-US>
+	</lang>
+	<lang id="word-vpnstep3">
+		<zh-CN>③ 拨号账号（可留空）</zh-CN>
+		<en-US>3. Dial-in accounts (optional)</en-US>
+	</lang>
+	<lang id="word-vpnrecommend">
+		<zh-CN>推荐</zh-CN>
+		<en-US>recommended</en-US>
+	</lang>
+	<lang id="word-vpnadvanced">
+		<zh-CN>高级选项（已填默认值，一般不用改）</zh-CN>
+		<en-US>Advanced options (defaults already filled in)</en-US>
+	</lang>
+	<lang id="info-vpnadvanced">
+		<zh-CN>只有要改地址池、内网服务端地址、证书名或上报参数时才需要展开。默认值对大多数内网都能直接用。</zh-CN>
+		<en-US>Open this only to change the address pool, internal server address, certificate name or reporting. The defaults work for most private networks.</en-US>
+	</lang>
+	<lang id="info-vpnreportauto">
+		<zh-CN>上报地址与密钥已自动填好：地址取当前后台地址，密钥取 nps.conf 里的 api_key，生成的脚本落盘即可用。</zh-CN>
+		<en-US>Report URL and key are filled in for you: the URL is this admin address, the key is api_key from nps.conf, so the generated script works as is.</en-US>
+	</lang>
+	<lang id="info-vpnreportform">
+		<zh-CN>使用下面填写的上报密钥；留空则回退到 nps.conf 里的 api_key。</zh-CN>
+		<en-US>Uses the key typed below; leaving it empty falls back to api_key from nps.conf.</en-US>
+	</lang>
+	<lang id="info-vpnreportnone">
+		<zh-CN>后台还没配 api_key，上报脚本里会是占位值，在线客户端与流量不会有数据。</zh-CN>
+		<en-US>No api_key configured yet, so the report script keeps a placeholder and online clients stay empty.</en-US>
+	</lang>
+	<lang id="info-vpnreportkey">
+		<zh-CN>留空就用 nps.conf 里已配的 api_key，一般情况下不用填。</zh-CN>
+		<en-US>Leave empty to use api_key from nps.conf; normally nothing to type here.</en-US>
+	</lang>
+	<lang id="info-vpnreportwarn">
+		<zh-CN>下面的脚本里包含后台 api_key 明文（已替你填好），别把这一页截图或外发。</zh-CN>
+		<en-US>The scripts below contain the admin api_key in plain text (filled in for you). Do not screenshot or share this page.</en-US>
+	</lang>
+	<lang id="word-vpngosetkey">
+		<zh-CN>去设置</zh-CN>
+		<en-US>Open settings</en-US>
+	</lang>
+	<lang id="word-vpnsocks5">
+		<zh-CN>SOCKS5</zh-CN>
+		<en-US>SOCKS5</en-US>
+	</lang>
+	<lang id="word-vpnpptp">
+		<zh-CN>PPTP</zh-CN>
+		<en-US>PPTP</en-US>
+	</lang>
+	<lang id="word-vpnl2tp">
+		<zh-CN>L2TP/IPsec</zh-CN>
+		<en-US>L2TP/IPSec</en-US>
+	</lang>
+	<lang id="word-vpnipsec">
+		<zh-CN>IPsec（IKEv1 + PSK）</zh-CN>
+		<en-US>IPsec (IKEv1 + PSK)</en-US>
+	</lang>
+	<lang id="word-vpnikev2">
+		<zh-CN>IKEv2（EAP / PSK）</zh-CN>
+		<en-US>IKEv2 (EAP / PSK)</en-US>
+	</lang>
+	<lang id="word-vpnsstp">
+		<zh-CN>SSTP（TLS + PPP）</zh-CN>
+		<en-US>SSTP (TLS + PPP)</en-US>
+	</lang>
+	<lang id="word-vpnbackendbuiltin">
+		<zh-CN>nps 内置</zh-CN>
+		<en-US>built into nps</en-US>
+	</lang>
+	<lang id="info-vpnscenesocks5">
+		<zh-CN>只想让浏览器或命令行借公网出口走 TCP，不装 VPN 客户端</zh-CN>
+		<en-US>Let a browser or CLI borrow a public TCP exit, no VPN client involved</en-US>
+	</lang>
+	<lang id="info-vpnscenepptp">
+		<zh-CN>只为了兼容十几年前的老设备，现在能不用就不用</zh-CN>
+		<en-US>Only to keep decade old devices working; avoid it when you can</en-US>
+	</lang>
+	<lang id="info-vpnscenel2tp">
+		<zh-CN>手机、电视盒子这类只认 L2TP/IPSec 的设备要拨进来</zh-CN>
+		<en-US>Phones and TV boxes that only speak L2TP/IPSec need to dial in</en-US>
+	</lang>
+	<lang id="info-vpnsceneipsec">
+		<zh-CN>两台服务器做站点到站点互联，不接个人客户端</zh-CN>
+		<en-US>Site to site between two servers, no personal clients</en-US>
+	</lang>
+	<lang id="info-vpnsceneikev2">
+		<zh-CN>电脑和手机都要连，换 Wi-Fi 不断线，速度也最好</zh-CN>
+		<en-US>Laptops and phones alike, survives a network switch, the fastest option</en-US>
+	</lang>
+	<lang id="info-vpnscenesstp">
+		<zh-CN>不知道选哪个就选它：Windows 自带客户端，只占 443 一个端口，最不容易被拦</zh-CN>
+		<en-US>Pick this if unsure: the client ships with Windows, it needs only port 443 and is rarely blocked</en-US>
+	</lang>
+	<lang id="info-vpnsocks5n1">
+		<zh-CN>nps 自己就是 SOCKS5 服务端，同一端口还兼容 SOCKS4 / SOCKS4a，边界机不用装任何东西</zh-CN>
+		<en-US>nps is the SOCKS5 server itself and the same port also takes SOCKS4 / SOCKS4a, so the edge host needs nothing installed</en-US>
+	</lang>
+	<lang id="info-vpnsocks5n2">
+		<zh-CN>隧道 target 留空：npc 按客户端请求里的目标地址发起连接，出口就是该客户端所在的内网</zh-CN>
+		<en-US>Leave the tunnel target empty: npc dials whatever the client asked for, so the exit is that client's own intranet</en-US>
+	</lang>
+	<lang id="info-vpnsocks5n3">
+		<zh-CN>只承载 TCP，BIND 与 UDP ASSOCIATE 会被拒绝；需要 UDP 时改用 mode=udp 隧道</zh-CN>
+		<en-US>TCP only, BIND and UDP ASSOCIATE are refused; use a mode=udp tunnel when you need UDP</en-US>
+	</lang>
+	<lang id="info-vpnpptpn1">
+		<zh-CN>数据面 GRE 是 IP 协议 47，既不是 TCP 也不是 UDP，隧道无法承载</zh-CN>
+		<en-US>The data plane is GRE (IP protocol 47), neither TCP nor UDP, so a tunnel cannot carry it</en-US>
+	</lang>
+	<lang id="info-vpnpptpn2">
+		<zh-CN>只能把 accel-pppd 放在有公网地址、上游放行 proto 47 的边界机上</zh-CN>
+		<en-US>accel-pppd has to run on an edge host with a public address and protocol 47 allowed upstream</en-US>
+	</lang>
+	<lang id="info-vpnpptpn3">
+		<zh-CN>客户端在 NAT 后面时 GRE 常被丢弃，多客户端尤其明显；这种场景建议直接换 SSTP 或 IKEv2</zh-CN>
+		<en-US>GRE is often dropped when clients sit behind NAT, worse with many clients; use SSTP or IKEv2 in that case</en-US>
+	</lang>
+	<lang id="info-vpnl2tpn1">
+		<zh-CN>裸 L2TP 不加密，必须配 IPsec；开了 NAT-T 后 ESP 走 UDP 4500，隧道才能透传</zh-CN>
+		<en-US>Plain L2TP is unencrypted and needs IPsec; with NAT-T the ESP rides UDP 4500, which is what makes tunnelling possible</en-US>
+	</lang>
+	<lang id="info-vpnl2tpn2">
+		<zh-CN>IPsec 部分由 strongSwan 负责，accel-pppd 只管 L2TP/PPP 这一层</zh-CN>
+		<en-US>strongSwan handles the IPsec part, accel-pppd only covers L2TP/PPP</en-US>
+	</lang>
+	<lang id="info-vpnipsecn1">
+		<zh-CN>原生 ESP 是 IP 协议 50，隧道载不动，需要边界机终结</zh-CN>
+		<en-US>Native ESP is IP protocol 50, a tunnel cannot carry it, so an edge host must terminate it</en-US>
+	</lang>
+	<lang id="info-vpnipsecn2">
+		<zh-CN>两端都开 forceencaps/NAT-T 后 ESP 会封进 UDP 4500，此时才可以用 mode=udp 隧道</zh-CN>
+		<en-US>Turn on forceencaps/NAT-T at both ends and ESP gets wrapped in UDP 4500; only then can mode=udp tunnels carry it</en-US>
+	</lang>
+	<lang id="info-vpnipsecn3">
+		<zh-CN>公网到公网的站点互联，优先用 IKEv2；IKEv1 主要留给老设备</zh-CN>
+		<en-US>For public site to site links prefer IKEv2; IKEv1 is mostly for old devices</en-US>
+	</lang>
+	<lang id="info-vpnikev2n1">
+		<zh-CN>IKE 与 ESP 都在 UDP 上，用两条 udp 隧道把 500、4500 都映射出来即可透传</zh-CN>
+		<en-US>Both IKE and ESP ride UDP, so map 500 and 4500 with two udp tunnels and it passes through</en-US>
+	</lang>
+	<lang id="info-vpnikev2n2">
+		<zh-CN>Windows / iOS / Android 默认支持 NAT-T，客户端不需要额外配置</zh-CN>
+		<en-US>Windows / iOS / Android support NAT-T out of the box, clients need no extra configuration</en-US>
+	</lang>
+	<lang id="info-vpnikev2n3">
+		<zh-CN>需要服务端证书，客户端连接的地址必须与证书 SAN 一致</zh-CN>
+		<en-US>Needs a server certificate, and the address clients dial must match the certificate SAN</en-US>
+	</lang>
+	<lang id="info-vpnsstpn1">
+		<zh-CN>SSTP 就是 HTTPS 上的 PPP，是纯 TCP 字节流，mode=tcp 隧道直接透传</zh-CN>
+		<en-US>SSTP is PPP inside HTTPS, a plain TCP byte stream that a mode=tcp tunnel forwards as is</en-US>
+	</lang>
+	<lang id="info-vpnsstpn2">
+		<zh-CN>TLS 由内网 SSTP 服务端终结，证书要写成客户端连的那个域名</zh-CN>
+		<en-US>TLS ends at the intranet SSTP server, so the certificate must carry the domain clients dial</en-US>
+	</lang>
+	<lang id="info-vpnsstpn3">
+		<zh-CN>PPTP 被封或被 NAT 打断时，SSTP 是最省事的替代：客户端不用改系统，Windows 自带</zh-CN>
+		<en-US>When PPTP is blocked or broken by NAT, SSTP is the easy swap: nothing to install, Windows ships the client</en-US>
 	</lang>
 	<lang id="word-ai">
 		<zh-CN>AI 反代</zh-CN>

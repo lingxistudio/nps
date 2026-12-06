@@ -5,12 +5,15 @@ package controllers
 
 import (
 	"encoding/xml"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	"ehang.io/nps/server/vpn"
 )
 
 var langtagPattern = regexp.MustCompile(`langtag=("([^"]*)"|'([^']*)')`)
@@ -123,6 +126,36 @@ func TestTunnelListPageLangKeys(t *testing.T) {
 	}
 	if checked == 0 {
 		t.Fatal("没有扫到任何 index/list 页面，检查 index.go 的写法")
+	}
+}
+
+// 协议卡片与协议表里的标题/场景/说明都是词条 id（服务端拿不到当前语言），
+// 少写一条，英文界面下就留一块空白。
+func TestVpnProtocolLangKeys(t *testing.T) {
+	defined := readLangIDs(t)
+	for _, p := range vpn.Protocols() {
+		check := func(key, field string) {
+			if key == "" {
+				t.Errorf("协议 %s 的 %s 缺少词条 id", p.Name, field)
+				return
+			}
+			if !defined[strings.ToLower(key)] {
+				t.Errorf("协议 %s 的 %s 引用了未定义的词条 %q", p.Name, field, key)
+			}
+		}
+		check(p.TitleKey, "TitleKey")
+		check(p.SceneKey, "SceneKey")
+		for i, key := range p.NoteKeys {
+			check(key, fmt.Sprintf("NoteKeys[%d]", i))
+		}
+		// BackendKey 允许为空：accel-pppd / strongSwan 是产品名，两种语言下写法一样
+		if p.BackendKey != "" && !defined[strings.ToLower(p.BackendKey)] {
+			t.Errorf("协议 %s 的 BackendKey 引用了未定义的词条 %q", p.Name, p.BackendKey)
+		}
+		if len(p.NoteKeys) != len(p.Notes) {
+			t.Errorf("协议 %s 的 NoteKeys 有 %d 条、Notes 有 %d 条，英文界面会漏说明",
+				p.Name, len(p.NoteKeys), len(p.Notes))
+		}
 	}
 }
 

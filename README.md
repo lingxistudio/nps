@@ -14,7 +14,7 @@ NPS is a lightweight, high-performance, powerful **intranet penetration** proxy 
 
 ## Feature
 
-- Comprehensive protocol support, compatible with almost all commonly used protocols, such as tcp, udp, http(s), socks5, socks4/4a, shadowsocks, p2p, http proxy ...
+- Comprehensive protocol support, compatible with almost all commonly used protocols, such as tcp, udp, http(s), socks5, socks4/4a, p2p, http proxy ...
 - Full platform compatibility (linux, windows, macos, Synology, etc.), support installation as a system service simply.
 - Comprehensive control, both client and server control are allowed.
 - Https integration, support to convert backend proxy and web services to https, and support multiple certificates.
@@ -24,8 +24,7 @@ NPS is a lightweight, high-performance, powerful **intranet penetration** proxy 
 - Domain name resolution has functions such as custom headers, 404 page configuration, host modification, site protection, URL routing, and pan-resolution.
 - Multi-user and user registration support on server.
 - The socks tunnel accepts SOCKS5, SOCKS4 and SOCKS4a on the same port.
-- Built-in Shadowsocks proxy (AEAD 2017, aes-128-gcm / aes-256-gcm), any standard SS client can connect.
-- Built-in VPN deployment planner: decides whether PPTP / L2TP / IPsec / IKEv2 / SSTP can ride a tunnel or must terminate at the edge, and generates the accel-pppd / strongSwan config.
+- Built-in VPN deployment planner: decides how SOCKS5 / PPTP / L2TP / IPsec / IKEv2 / SSTP has to be deployed — tunnel-capable protocols get a tunnel list, GRE / native ESP get an accel-pppd / strongSwan config instead.
 - A `VPN services` page in the admin UI renders that plan: pick a protocol, fill in the pool and accounts, get the tunnel list, config files and client settings; tunnel-capable protocols link straight to a pre-filled tunnel form.
 
 **Didn't find the feature you want? It doesn't matter, click [Enter the document](https://ehang-io.github.io/nps/) to find it!**
@@ -144,24 +143,37 @@ auth_key=<random string>             # only if you call the signed api; keep emp
 
 | Tunnel mode | Protocol on the public port | Notes |
 | --- | --- | --- |
-| `tcp` / `udp` | any TCP / UDP | carries WireGuard (UDP), OpenVPN, SOCKS, Shadowsocks, anything on top of TCP/UDP |
+| `tcp` / `udp` | any TCP / UDP | carries WireGuard (UDP), OpenVPN, anything on top of TCP/UDP |
 | `socks5` | SOCKS5 + SOCKS4 + SOCKS4a | one port serves all three, auth optional |
-| `shadowsocks` | Shadowsocks (AEAD 2017, TCP) | method in the auth user field, password in the auth password field |
 | `httpProxy` / `https` | HTTP / HTTPS proxy | host and port proxy |
 
 - **WireGuard** only speaks UDP. Map the UDP port of the intranet machine with a `mode=udp` tunnel and point the peer at the public address; `nps` does not parse the packets, keys and peers stay on the WireGuard side.
-- **PPTP** uses TCP 1723 for control but GRE (IP protocol 47) for data. GRE is neither TCP nor UDP, so a tunnel cannot carry it: put the PPTP server on a machine with a real public address and GRE allowed. See [VPN servers](#vpn-servers-pptp--l2tp--ipsec--ikev2--sstp) for the full picture and alternatives.
-- **Shadowsocks** tunnels support `aes-256-gcm` and `aes-128-gcm` only (`chacha20-ietf-poly1305` would need an extra dependency) and do not relay SS UDP.
+- **PPTP** uses TCP 1723 for control but GRE (IP protocol 47) for data. GRE is neither TCP nor UDP, so a tunnel cannot carry it: put the PPTP server on a machine with a real public address and GRE allowed. See [VPN servers](#vpn-servers-socks5--pptp--l2tp--ipsec--ikev2--sstp) for the full picture and alternatives.
+- **SOCKS5** is the layer `nps` terminates itself, so it needs neither an edge machine nor an extra daemon; SOCKS5, SOCKS4 and SOCKS4a share one port.
 
 ```bash
+# a socks5 tunnel on 1080; an empty target means "connect wherever the client asks"
 curl -s -X POST http://127.0.0.1:8080/api/v1/tunnels \
   -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
-  -d '{"client_id":2,"mode":"shadowsocks","port":8388,
-       "auth_user":"aes-256-gcm","auth_pass":"s3cret"}'
+  -d '{"client_id":2,"mode":"socks5","port":1080}'
 ```
 
-### VPN servers (PPTP / L2TP / IPsec / IKEv2 / SSTP)
+Point the client at `server:1080` (`socks5h://` when the name must be resolved remotely); the exit is the intranet of the client the tunnel is bound to.
+
+### VPN servers (SOCKS5 / PPTP / L2TP / IPsec / IKEv2 / SSTP)
 `nps` still is not a VPN protocol stack — GRE and native ESP are neither TCP nor UDP, and a tunnel has no envelope for them — but it does work out how each protocol has to be deployed and generates the server config for you.
+
+#### Five minute quick start
+
+To get a VPN running, three steps, everything else keeps its default:
+
+1. **Add an account**: **Tunnel management → VPN services → Accounts**, type a username and a password (8+ characters) and save. Add as many as you like, optionally scoped to one protocol.
+2. **Generate a plan**: switch to **Deployment plan**, click a protocol (pick the one marked *recommended* — SSTP — if unsure), type the address clients will dial (e.g. `vpn.example.com`) and press "Generate plan".
+3. **Copy the result**: the right column answers everything in order — which tunnel to create, what the client types, what to run on the edge host, and which traps to avoid. "Create tunnel" jumps to a pre-filled form; "Copy" takes a config file as is.
+
+Three things are filled in for you: the client address pool (`192.168.100.0/24`), the pushed DNS (`1.1.1.1,8.8.8.8`), and the report URL and key (this admin address plus `api_key` from `nps.conf`). Open **Advanced options** to change any of them.
+
+The only thing you must prepare is the **edge host**: SSTP / L2TP need accel-pppd on an intranet Linux box, IKEv2 / IPsec need strongSwan. SOCKS5 needs nothing — `nps` is the server.
 
 Admin entrance: **Tunnel management → VPN services**, in four tabs:
 
@@ -174,6 +186,7 @@ Admin entrance: **Tunnel management → VPN services**, in four tabs:
 
 | Protocol | Data plane | How it is carried | Server implementation |
 | --- | --- | --- | --- |
+| `socks5` | SOCKS5 / SOCKS4 / SOCKS4a (TCP) | one `mode=socks5` tunnel, terminated by `nps` itself | built into nps, nothing to deploy |
 | `sstp` | PPP over TLS (TCP 443) | one `mode=tcp` tunnel | accel-pppd |
 | `ikev2` | IKE UDP 500 + ESP over UDP 4500 | two `mode=udp` tunnels | strongSwan |
 | `l2tp` | L2TP UDP 1701 + IPsec NAT-T 4500 | three `mode=udp` tunnels | accel-pppd + strongSwan |
@@ -211,7 +224,7 @@ PPP sessions live in accel-pppd on the edge host, so nps cannot see them. The `i
 3. The down script reports `closed` once and the flow is folded into the account total.
 4. Sessions silent for more than 3 minutes are cleared as offline and settled the same way; a repeated `closed` is not counted twice.
 
-One thing to do after saving them: point `NPS_API` and `NPS_KEY` inside the scripts at an address the edge host can reach and an `api_key` generated in **Auth & API**. Otherwise reporting gets 401 and the online count stays at 0.
+The report URL and key need no hand editing: the plan writes **the admin address you are browsing from** and `api_key` from `nps.conf` straight into both scripts. Only when `api_key` is still empty do the scripts keep the placeholder `YOUR_API_KEY` — and then the online count stays at 0; generate one in **Settings** first, or type a separate report key under **Advanced options**.
 
 strongSwan has no `ip-up` hook, so IKEv2/IPsec clients have to be polled on the edge host (`swanctl --list-sas`) and POSTed to the same endpoint; the plan says so in its warnings.
 

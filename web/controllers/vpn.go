@@ -55,6 +55,7 @@ type vpnAccountRow struct {
 }
 
 // vpnPlanForm 回填部署表单。psk 与上报密钥不回填：倒写回 HTML 等于把明文留在源码里。
+// pool / dns 直接给默认值，部署页就不再需要用户先懂什么 CIDR。
 type vpnPlanForm struct {
 	Protocol   string
 	PublicHost string
@@ -87,6 +88,8 @@ func (s *VpnController) Index() {
 	s.Data["online"] = online
 	s.Data["live_rx"] = liveRx
 	s.Data["live_tx"] = liveTx
+	// 四步引导里的第 1、4 步能不能打勾，取决于有没有账号、有没有配 api_key
+	s.Data["api_key_set"] = beego.AppConfig.String("api_key") != ""
 	s.Data["protocols"] = protocolViews("")
 	s.display()
 }
@@ -190,7 +193,14 @@ func (s *VpnController) Plan() {
 		return
 	}
 	protocol := defaultVpnProtocol
-	form := vpnPlanForm{Protocol: protocol, ReportURL: s.defaultReportURL()}
+	form := vpnPlanForm{
+		Protocol:  protocol,
+		Pool:      vpn.DefaultPool,
+		DNS:       vpn.DefaultDNS,
+		ReportURL: s.defaultReportURL(),
+	}
+	reportKey := ""
+	reportSource := ""
 	if s.Ctx.Request.Method == http.MethodPost {
 		form = vpnPlanForm{
 			Protocol:   strings.ToLower(strings.TrimSpace(s.GetString("protocol"))),
@@ -204,11 +214,32 @@ func (s *VpnController) Plan() {
 		if form.Protocol == "" {
 			form.Protocol = protocol
 		}
+		if form.Pool == "" {
+			form.Pool = vpn.DefaultPool
+		}
+		if form.DNS == "" {
+			form.DNS = vpn.DefaultDNS
+		}
+		if form.ReportURL == "" {
+			form.ReportURL = s.defaultReportURL()
+		}
 		protocol = form.Protocol
+		reportKey = strings.TrimSpace(s.GetString("report_key"))
+		if reportKey != "" {
+			reportSource = "form"
+		}
+	}
+	if reportKey == "" {
+		// 没填就用后台已经配好的 api_key：省掉「去设置页抄一遍再改脚本」这一步
+		if key := strings.TrimSpace(beego.AppConfig.String("api_key")); key != "" {
+			reportKey, reportSource = key, "config"
+		}
 	}
 	s.Data["form"] = form
 	s.Data["protocols"] = protocolViews(protocol)
 	s.Data["store_users"] = len(vpn.GetStore().Users(protocol))
+	s.Data["report_source"] = reportSource
+	s.Data["api_key_set"] = beego.AppConfig.String("api_key") != ""
 	if s.Ctx.Request.Method != http.MethodPost {
 		s.display()
 		return
@@ -218,6 +249,12 @@ func (s *VpnController) Plan() {
 	if len(users) == 0 {
 		// 留空就用账号管理里的启用账号，避免两边各维护一份
 		users = vpn.GetStore().Users(protocol)
+	}
+	if len(users) == 0 && protocol != "socks5" {
+		// BuildPlan 也会报错，但它是给接口用的英文提示；这里给一条能直接照做的
+		s.Data["err"] = "还没有可用账号：先到「账号管理」加一个拨号账号（密码至少 8 位），再回来生成计划"
+		s.display()
+		return
 	}
 	plan, err := vpn.BuildPlan(vpn.Request{
 		Protocol:   protocol,
@@ -229,7 +266,7 @@ func (s *VpnController) Plan() {
 		CertCN:     form.CertCN,
 		Users:      users,
 		ReportURL:  form.ReportURL,
-		ReportKey:  s.GetString("report_key"),
+		ReportKey:  reportKey,
 	})
 	if err != nil {
 		s.Data["err"] = err.Error()

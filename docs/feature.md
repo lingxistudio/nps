@@ -462,38 +462,25 @@ auto_reconnection=true
 SOCKS4a 的域名（IP 为 `0.0.0.x` 时跟在 USERID 后面）同样解析，`BIND` 等非 `CONNECT` 命令按协议返回 `0x5b` 拒绝。
 隧道配置了用户名密码时只对 SOCKS5 做认证，SOCKS4 没有认证字段，协议本身不支持。
 
-### Shadowsocks
-
-`shadowsocks` 模式实现的是 AEAD 2017 的 TCP 流（`salt` + 分块加解密），纯标准库实现，不引入第三方依赖：
-
-- 加密方式与密码取自隧道的「认证用户名 / 认证密码」字段，可选 `aes-256-gcm`（默认）与 `aes-128-gcm`
-- 主密钥用 shadowsocks 的 `EVP_BytesToKey`（MD5 迭代）派生，再用 HKDF-SHA1 与 `salt` 派生子密钥；回程使用服务端自己生成的 `salt`
-- 首块明文是 SOCKS5 格式的目标地址（IPv4 / IPv6 / 域名），解析后经隧道转发到内网
-- 只支持 TCP，不支持 SS 的 UDP 转发；`chacha20-ietf-poly1305` 需要 `golang.org/x/crypto`，当前不支持
-
-```bash
-# web 中：穿透管理 -> 新增 -> 类型选 Shadowsocks 代理，端口 8388，
-# 认证用户名填 aes-256-gcm，认证密码填 s3cret
-```
-
-客户端用任意标准 SS 客户端连 `服务端IP:8388`，加密方式与密码同上。
-
 ### WireGuard 与 PPTP
 
 - **WireGuard** 只跑 UDP，用 `mode=udp` 隧道把 UDP 端口映射出来即可，`nps` 不解析报文，密钥与 peer 都在 WireGuard 侧配置。
 - **PPTP** 的数据面是 GRE（IP 协议 47），既不是 TCP 也不是 UDP，隧道无法承载；需要公网侧机器有真实 IP 并放行 GRE，`nps` 不能中转。
 
-### VPN 服务端部署计划（PPTP / L2TP / IPsec / IKEv2 / SSTP）
+### VPN 服务端部署计划（SOCKS5 / PPTP / L2TP / IPsec / IKEv2 / SSTP）
 
 `server/vpn` 做的是判定与生成，不碰协议栈：它在启动前就算清一个协议能不能走隧道，然后把 accel-pppd / strongSwan 的配置写出来交给成熟实现去跑。这样 PPTP 与 IPsec 能真正跑起来，而不是留一个收不到报文的占位实现。
 
 | 协议 | 数据面 | 承载方式 | 服务端实现 |
 | --- | --- | --- | --- |
+| `socks5` | SOCKS5 / SOCKS4 / SOCKS4a（TCP） | 一条 `mode=socks5` 隧道，`nps` 自己终结 | nps 内置 |
 | `sstp` | PPP over TLS（TCP 443） | 一条 `mode=tcp` 隧道 | accel-pppd |
 | `ikev2` | IKE UDP 500 + ESP over UDP 4500 | 两条 `mode=udp` 隧道 | strongSwan |
 | `l2tp` | L2TP UDP 1701 + IPsec NAT-T 4500 | 三条 `mode=udp` 隧道 | accel-pppd + strongSwan |
 | `pptp` | GRE（IP 协议 47） | 无法透传，`edge-only` | accel-pppd |
 | `ipsec` | 原生 ESP（IP 协议 50） | 无法透传，`edge-only` | strongSwan |
+
+- `socks5` 是表里唯一不需要边界机的：`BuildPlan` 只返回一条 `mode=socks5` 隧道与客户端填法，`pool` / `dns` / `psk` 对它无效，也不需要账号文件
 
 - `Protocols()` 返回能力表，`Lookup()` 按名字取，两者都不依赖运行环境，web 与文档共用同一份定义
 - `BuildPlan()` 先判定 `transport`：`nps-tunnel` 才生成 `tunnels` 清单，`edge-only` 直接给出 `warnings`，避免用户照着映射出一个收不到 GRE/ESP 的端口
@@ -739,6 +726,35 @@ ai_proxy_model=gemini-2.5-flash
 `ai_proxy_key`、由客户端自带 Gemini key」的模式在原生 SDK / curl 示例下也能用。
 `TestPassthroughRequiresAuth` 锁定 key 与 token 同时存在时的三种令牌场景与来源拒绝，
 `TestPassthroughQueryKey` 锁定 `?key=` 透传。
+
+### 0.35.0：VPN 部署页简化成三步
+
+0.32.0 的部署页把 10 个字段平铺在一张表单里：协议、公网地址、内网服务端地址、地址池、
+DNS、证书名、PSK、账号、上报地址、上报密钥。用过 nps 的人知道后 8 项基本不用碰，第一次
+打开的人则不知道哪几项必须填，只能全部试一遍。
+
+改动：
+
+- **表单拆两级**：上面只留「① 选协议 / ② 客户端要连的地址 / ③ 拨号账号」，其余收进
+  `<details>` 的「高级选项」，默认折叠；地址池与 DNS 已带默认值（`192.168.100.0/24`、
+  `1.1.1.1,8.8.8.8`），不动也能生成计划。
+- **协议从下拉框改成卡片**：每个协议带一句话适用场景（`Protocol.Scene`），SSTP 标「推荐」
+  （`Protocol.Recommended`）。原来只有标题加后端名，不懂协议的人无从判断该选哪个。
+- **上报地址与密钥自动填**：地址取当前访问后台的 Host，密钥取 `nps.conf` 的 `api_key`，
+  直接写进生成的 `nps-vpn-up.sh` / `nps-vpn-down.sh`。原先是「落盘后要做的一件事」，漏了
+  就 401、在线数永远是 0。页面上填了就用填的（`report_source=form`）；没填则回退到
+  `api_key`（`report_source=config`）；两边都没有才留占位值并给提示（`report_source=none`）。
+  生成物含明文 key 时，结果区会提示别把这一页截图外发。
+- **错误提示改成能照着做的话**：没有账号时不再抛 `at least one vpn user is required`，而是
+  「先到「账号管理」加一个拨号账号（密码至少 8 位），再回来生成计划」。
+- **概览页四步引导带状态**：有账号时第 1 步打勾，`api_key` 已配时第 4 步打勾，否则给
+  「去设置」链接。
+
+`BuildPlan` 的步骤文本也跟着变：上报参数齐全时那一步是「已写进脚本，只需确认边界机能访问
+<地址>」，不齐全时才是原来那句「把 NPS_API / NPS_KEY 改成实际地址与密钥」。
+
+API 行为不变：`/api/v1/vpn/plan` 仍按传入参数生成，`report_key` 为空时由服务端补 `api_key`。
+`/api/v1/vpn/protocols` 的响应多了 `scene` 与 `recommended` 两个字段，属于纯增量。
 
 
 

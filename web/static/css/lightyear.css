@@ -848,3 +848,86 @@ hr {
     margin: 0;
 }
 
+/* 选项卡片：一排可点的单选项，替代让人不知道该选哪个的下拉框 */
+.ly-choice {
+    display: flex;
+    flex-wrap: wrap;
+    margin: 0 -5px;
+}
+
+.ly-choice-item {
+    position: relative;
+    flex: 1 1 45%;
+    margin: 5px;
+    padding: 10px 12px 10px 34px;
+    border: 1px solid var(--ly-border);
+    border-radius: var(--ly-radius);
+    background: #fff;
+    cursor: pointer;
+    margin-bottom: 6px;
+}
+
+.ly-choice-item:hover {
+    border-color: var(--ly-primary);
+}
+
+.ly-choice-item.active {
+    border-color: var(--ly-primary);
+    background: var(--ly-primary-soft);
+}
+
+.ly-choice-item input[type="radio"] {
+    position: absolute;
+    left: 12px;
+    top: 13px;
+    margin: 0;
+}
+
+.ly-choice-title {
+    display: block;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ly-text);
+}
+
+.ly-choice-title .label {
+    margin-left: 4px;
+    font-weight: 500;
+    vertical-align: text-bottom;
+}
+
+.ly-choice-scene {
+    display: block;
+    font-size: 12px;
+    color: var(--ly-text-muted);
+    line-height: 1.5;
+    margin-top: 2px;
+}
+
+/* 折叠起来的高级选项，标题一行就够 */
+.ly-advanced > summary {
+    color: var(--ly-primary);
+    cursor: pointer;
+    font-size: 13px;
+    list-style: none;
+    outline: 0;
+    padding: 6px 0;
+}
+
+.ly-advanced > summary::-webkit-details-marker {
+    display: none;
+}
+
+.ly-advanced > summary:before {
+    content: "\f105";
+    font-family: FontAwesome;
+    display: inline-block;
+    margin-right: 6px;
+    transition: transform .15s ease;
+}
+
+.ly-advanced[open] > summary:before {
+    transform: rotate(90deg);
+}
+
+

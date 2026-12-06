@@ -67,8 +67,12 @@
                         {{range .protocols}}
                         <tr>
                             <td>
-                                <strong>{{.Title}}</strong>
+                                <strong langtag="{{.TitleKey}}">{{.Title}}</strong>
+                                {{if .BackendKey}}
+                                <div class="small text-muted" langtag="{{.BackendKey}}">{{.Backend}}</div>
+                                {{else}}
                                 <div class="small text-muted">{{.Backend}}</div>
+                                {{end}}
                             </td>
                             <td>
                                 {{if eq true .Capable}}
@@ -81,7 +85,7 @@
                         </tr>
                         <tr>
                             <td colspan="3" class="small text-muted">
-                                {{range .Notes}}<div><i class="fa fa-angle-right"></i> {{.}}</div>{{end}}
+                                {{range .NoteKeys}}<div><i class="fa fa-angle-right"></i> <span langtag="{{.}}"></span></div>{{end}}
                             </td>
                         </tr>
                         {{end}}
@@ -96,13 +100,28 @@
                     <h5 langtag="word-vpnquickstart"></h5>
                 </div>
                 <div class="ibox-content">
-                    <ol class="small">
-                        <li class="m-b-sm"><span langtag="info-vpnstepaccount"></span>
-                            <a class="m-l-xs" href="{{.web_base_url}}/vpn/accounts" langtag="word-vpngo"></a></li>
-                        <li class="m-b-sm"><span langtag="info-vpnstepplan"></span>
-                            <a class="m-l-xs" href="{{.web_base_url}}/vpn/plan" langtag="word-vpngo"></a></li>
-                        <li class="m-b-sm" langtag="info-vpnsteptunnel"></li>
-                        <li langtag="info-vpnstepreport"></li>
+                    <ol class="list-unstyled small">
+                        <li class="m-b-sm">
+                            <i class="fa {{if gt .account_total 0}}fa-check-circle text-success{{else}}fa-circle-o text-muted{{end}}"></i>
+                            <span langtag="info-vpnstepaccount"></span>
+                            <a class="m-l-xs" href="{{.web_base_url}}/vpn/accounts" langtag="word-vpngo"></a>
+                        </li>
+                        <li class="m-b-sm">
+                            <i class="fa fa-circle-o text-muted"></i>
+                            <span langtag="info-vpnstepplan"></span>
+                            <a class="m-l-xs" href="{{.web_base_url}}/vpn/plan" langtag="word-vpngo"></a>
+                        </li>
+                        <li class="m-b-sm">
+                            <i class="fa fa-circle-o text-muted"></i>
+                            <span langtag="info-vpnsteptunnel"></span>
+                        </li>
+                        <li>
+                            <i class="fa {{if .api_key_set}}fa-check-circle text-success{{else}}fa-circle-o text-warning{{end}}"></i>
+                            <span langtag="info-vpnstepreport"></span>
+                            {{if not .api_key_set}}
+                            <a class="m-l-xs" href="{{.web_base_url}}/setting/index" langtag="word-vpngosetkey"></a>
+                            {{end}}
+                        </li>
                     </ol>
                     <div class="hr-line-dashed"></div>
                     <p class="small text-muted m-b-none" langtag="info-vpnintro"></p>

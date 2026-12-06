@@ -10,8 +10,9 @@ import (
 )
 
 const (
-	defaultPool = "192.168.100.0/24"
-	defaultDNS  = "1.1.1.1,8.8.8.8"
+	// DefaultPool / DefaultDNS 是部署表单预填的默认值，多数内网照用即可，不用改
+	DefaultPool = "192.168.100.0/24"
+	DefaultDNS  = "1.1.1.1,8.8.8.8"
 	// certDir 是生成配置里默认的证书路径，和 accel-pppd 的惯例一致
 	certDir = "/etc/accel-ppp"
 )
@@ -70,6 +71,9 @@ type Plan struct {
 	Steps     []string     `json:"steps"`
 	Warnings  []string     `json:"warnings"`
 	Client    ClientHint   `json:"client"`
+
+	// TitleKey 是页面用的词条 id，理由同 Protocol
+	TitleKey string `json:"-"`
 }
 
 // BuildPlan 先判定承载方式，再生成配置。判定为 edge-only 的协议不返回隧道清单，
@@ -87,6 +91,7 @@ func BuildPlan(req Request) (*Plan, error) {
 	plan := &Plan{
 		Protocol:  p.Name,
 		Title:     p.Title,
+		TitleKey:  p.TitleKey,
 		Backend:   p.Backend,
 		Transport: p.Transport,
 	}
@@ -98,6 +103,29 @@ func BuildPlan(req Request) (*Plan, error) {
 	dns := splitDNS(req.DNS)
 
 	switch p.Name {
+	case "socks5":
+		// nps 自己终结 SOCKS5：既不需要账号文件，也不需要 accel-ppp / strongSwan，
+		// 只要一条 tcp 隧道把入口放出去，npc 侧按客户端请求的目标地址发起连接。
+		plan.Tunnels = []TunnelSpec{{
+			Mode:   "socks5",
+			Port:   socks5Port,
+			Remark: p.Title + " 代理入口（target 留空）",
+		}}
+		plan.Steps = append(plan.Steps,
+			"在 nps 上建一条 socks5 隧道，端口 "+strconv.Itoa(socks5Port)+"（结果里的「新建隧道」已预填，target 保持为空）",
+			"客户端把 SOCKS5 代理指向 "+publicHost+":"+strconv.Itoa(socks5Port)+"，出口就是该隧道绑定的客户端所在内网",
+			"用隧道编辑页的 IP 白名单限制来源，或只让内网访问该端口",
+		)
+		plan.Warnings = append(plan.Warnings,
+			"SOCKS5 只承载 TCP：BIND 与 UDP ASSOCIATE 会被拒绝，需要 UDP 时改用 mode=udp 隧道",
+			"SOCKS5 协议本身不带认证：能连到该端口的人都能借内网出口上网，务必配 IP 白名单",
+			"公网到 nps 这一段是 SOCKS5 明文；nps 到 npc 的隧道段是加密的，两者不要混为一谈",
+		)
+		plan.Client = ClientHint{
+			Server: publicHost + ":" + strconv.Itoa(socks5Port),
+			Kind:   "SOCKS5",
+			Note:   "浏览器/curl 填 socks5://" + publicHost + ":" + strconv.Itoa(socks5Port) + "，需要远端解析域名时用 socks5h://",
+		}
 	case "pptp":
 		if err := requireUsers(req.Users); err != nil {
 			return nil, err
@@ -266,10 +294,15 @@ func BuildPlan(req Request) (*Plan, error) {
 		// 会话上报脚本：后台的「在线客户端」就是靠它把 accel-ppp 的会话与流量送回来
 		plan.Files = append(plan.Files, accountingFiles(p.Name, req.ReportURL, req.ReportKey)...)
 		plan.Steps = append(plan.Steps,
-			"落盘 "+upScriptPath+" 与 "+downScriptPath+"，chmod +x 两个脚本；[ppp] 段的 ip-up / ip-down 已指向它们",
-			"上报要凭 api_key：后台「系统设置」生成一个后，把脚本里的 NPS_API / NPS_KEY 改成实际地址与密钥"+
-				"（地址要能被边界机访问到，不要写 127.0.0.1）")
-		if strings.TrimSpace(req.ReportURL) == "" || strings.TrimSpace(req.ReportKey) == "" {
+			"落盘 "+upScriptPath+" 与 "+downScriptPath+"，chmod +x 两个脚本；[ppp] 段的 ip-up / ip-down 已指向它们")
+		if strings.TrimSpace(req.ReportURL) != "" && strings.TrimSpace(req.ReportKey) != "" {
+			// 后台已经把访问地址与 api_key 填进脚本，这一步只剩「能不能连通」要确认
+			plan.Steps = append(plan.Steps,
+				"上报地址与 api_key 已写进脚本，落盘即可用；只需确认边界机能访问 "+strings.TrimRight(strings.TrimSpace(req.ReportURL), "/"))
+		} else {
+			plan.Steps = append(plan.Steps,
+				"上报要凭 api_key：后台「系统设置」生成一个后，把脚本里的 NPS_API / NPS_KEY 改成实际地址与密钥"+
+					"（地址要能被边界机访问到，不要写 127.0.0.1）")
 			plan.Warnings = append(plan.Warnings,
 				"上报脚本里的 NPS_API / NPS_KEY 仍是占位值，不改的话后台看不到在线客户端（会话上报会 401）")
 		}
@@ -343,7 +376,7 @@ type poolSpec struct {
 func parsePool(cidr string) (poolSpec, error) {
 	cidr = strings.TrimSpace(cidr)
 	if cidr == "" {
-		cidr = defaultPool
+		cidr = DefaultPool
 	}
 	_, network, err := net.ParseCIDR(cidr)
 	if err != nil {
@@ -375,7 +408,7 @@ func parsePool(cidr string) (poolSpec, error) {
 // splitDNS 把 "1.1.1.1, 8.8.8.8" 拆成列表，最多取两个
 func splitDNS(raw string) []string {
 	if strings.TrimSpace(raw) == "" {
-		raw = defaultDNS
+		raw = DefaultDNS
 	}
 	var out []string
 	for _, part := range strings.Split(raw, ",") {
@@ -389,7 +422,7 @@ func splitDNS(raw string) []string {
 		}
 	}
 	if len(out) == 0 {
-		return strings.Split(defaultDNS, ",")
+		return strings.Split(DefaultDNS, ",")
 	}
 	return out
 }

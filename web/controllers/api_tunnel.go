@@ -24,15 +24,14 @@ import (
 
 // apiTunnelModes 允许通过 API 创建的隧道类型（tcpTrans 等内部模式不对外开放）
 var apiTunnelModes = map[string]bool{
-	"tcp":         true,
-	"udp":         true,
-	"socks5":      true,
-	"shadowsocks": true,
-	"httpProxy":   true,
-	"ftp":         true,
-	"secret":      true,
-	"p2p":         true,
-	"file":        true,
+	"tcp":       true,
+	"udp":       true,
+	"socks5":    true,
+	"httpProxy": true,
+	"ftp":       true,
+	"secret":    true,
+	"p2p":       true,
+	"file":      true,
 }
 
 // apiTunnel 是对外暴露的隧道视图
@@ -318,7 +317,7 @@ func (s *apiTunnelSpec) applyPatch(p *apiTunnelPatch) {
 // 否则会把自己正在监听的端口判成“被占用”。
 func (s *apiTunnelSpec) validate(prev *file.Tunnel) error {
 	if !apiTunnelModes[s.Mode] {
-		return errors.New("mode must be one of tcp, udp, socks5, shadowsocks, httpProxy, ftp, secret, p2p, file")
+		return errors.New("mode must be one of tcp, udp, socks5, httpProxy, ftp, secret, p2p, file")
 	}
 	if s.ClientId <= 0 {
 		return errors.New("client_id is required")
@@ -333,22 +332,16 @@ func (s *apiTunnelSpec) validate(prev *file.Tunnel) error {
 		if s.Port <= 0 || s.Port > 65535 {
 			return errors.New("port must be between 1 and 65535")
 		}
-		if s.Mode != "file" && s.Mode != "socks5" && s.Mode != "shadowsocks" && s.Target == "" {
+		if s.Mode != "file" && s.Mode != "socks5" && s.Target == "" {
 			return errors.New("target is required, format: host:port")
 		}
 	}
 	if s.AuthUser != "" || s.AuthPass != "" {
-		if s.Mode != "tcp" && s.Mode != "shadowsocks" {
+		if s.Mode != "tcp" {
 			return errors.New("basic auth is only supported by tcp tunnels")
 		}
 		if s.AuthUser == "" || s.AuthPass == "" {
 			return errors.New("auth_user and auth_pass must be set together")
-		}
-	}
-	if s.Mode == "shadowsocks" {
-		//加密方式放在 auth_user，密码放在 auth_pass，缺一无法握手
-		if s.AuthUser == "" || s.AuthPass == "" {
-			return errors.New("shadowsocks needs auth_user (aes-128-gcm or aes-256-gcm) and auth_pass (password)")
 		}
 	}
 	if s.TlsEnable {
@@ -588,7 +581,7 @@ func (s *ApiController) ListTunnels() {
 	mode := strings.TrimSpace(s.Ctx.Input.Query("mode"))
 	state := strings.ToLower(strings.TrimSpace(s.Ctx.Input.Query("state")))
 	if mode != "" && !apiTunnelModes[mode] {
-		s.apiFail(http.StatusBadRequest, apiCodeInvalidArgument, "mode must be one of tcp, udp, socks5, shadowsocks, httpProxy, ftp, secret, p2p, file")
+		s.apiFail(http.StatusBadRequest, apiCodeInvalidArgument, "mode must be one of tcp, udp, socks5, httpProxy, ftp, secret, p2p, file")
 		return
 	}
 	switch state {

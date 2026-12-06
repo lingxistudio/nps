@@ -195,7 +195,7 @@ curl -s -X PUT -H "X-Api-Key: change-me" -H "Content-Type: application/json" \
 
 ### 客户端里的隧道定义
 
-`npc.conf` 中除 `[common]` 外的每个 `[section]` 就是一条隧道，`mode` 决定类型：`tcp` / `udp` / `httpProxy` / `socks5` / `shadowsocks` / `secret` / `p2p` / `file`。`shadowsocks` 隧道的 `auth_user` 填加密方式（`aes-256-gcm` / `aes-128-gcm`）、`auth_pass` 填密码。示例见包内自带的 `conf/npc.conf`。
+`npc.conf` 中除 `[common]` 外的每个 `[section]` 就是一条隧道，`mode` 决定类型：`tcp` / `udp` / `httpProxy` / `socks5` / `secret` / `p2p` / `file`。`socks5` 隧道的 `target` 可以留空（按客户端请求的目标地址出网），配置了 `auth_user` / `auth_pass` 时只对 SOCKS5 生效。示例见包内自带的 `conf/npc.conf`。
 
 ---
 

@@ -7,7 +7,7 @@
 
 [README](https://github.com/ehang-io/nps/blob/master/README.md)|[中文文档](https://github.com/ehang-io/nps/blob/master/README_zh.md)
 
-nps是一款轻量级、高性能、功能强大的**内网穿透**代理服务器。目前支持**tcp、udp流量转发**，可支持任何**tcp、udp**上层协议（访问内网网站、本地支付接口调试、ssh访问、远程桌面，内网dns解析等等……），此外还**支持内网http代理、内网socks5代理（同一端口兼容 socks4 / socks4a）、shadowsocks 加密代理**、**p2p等**，并带有功能强大的web管理端。
+nps是一款轻量级、高性能、功能强大的**内网穿透**代理服务器。目前支持**tcp、udp流量转发**，可支持任何**tcp、udp**上层协议（访问内网网站、本地支付接口调试、ssh访问、远程桌面，内网dns解析等等……），此外还**支持内网http代理、内网socks5代理（同一端口兼容 socks4 / socks4a）**、**p2p等**，并带有功能强大的web管理端。
 
 
 ## 背景
@@ -23,7 +23,7 @@ nps是一款轻量级、高性能、功能强大的**内网穿透**代理服务�
 
 5. 搭建一个内网穿透ss，在外网如同使用内网vpn一样访问内网资源或者设备----> socks5代理模式
 ## 特点
-- 协议支持全面，兼容几乎所有常用协议，例如tcp、udp、http(s)、socks5、socks4/4a、shadowsocks、p2p、http代理...
+- 协议支持全面，兼容几乎所有常用协议，例如tcp、udp、http(s)、socks5、socks4/4a、p2p、http代理...
 - 全平台兼容(linux、windows、macos、群辉等)，支持一键安装为系统服务
 - 控制全面，同时支持服务端和客户端控制
 - https集成，支持将后端代理和web服务转成https，同时支持多证书
@@ -36,8 +36,7 @@ nps是一款轻量级、高性能、功能强大的**内网穿透**代理服务�
 - 支持多服务端穿透，控制通道可选 tcp / kcp / tls
 - FTP 隧道自动改写 PASV/EPSV 与 PORT/EPRT，被动模式与主动模式都能正常传文件
 - SOCKS 隧道同时兼容 SOCKS5、SOCKS4 与 SOCKS4a，一个端口应付新老客户端
-- 内置 Shadowsocks（AEAD，aes-128-gcm / aes-256-gcm）加密代理，客户端直接用标准 SS 客户端连接
-- 内置 VPN 服务端部署计划：判定 PPTP / L2TP / IPsec / IKEv2 / SSTP 该走隧道还是边界机终结，并直接生成 accel-pppd 与 strongSwan 配置
+- 内置 VPN 部署计划：判定 SOCKS5 / PPTP / L2TP / IPsec / IKEv2 / SSTP 该怎么落地——能透传的给隧道清单，GRE / 原生 ESP 这类只能在边界机终结的直接生成 accel-pppd 与 strongSwan 配置
 - 后台「VPN 服务」页可视化上述计划：选协议、填地址池与账号即出隧道清单、配置文件与客户端参数，可透传的协议一键跳到预填好的新建隧道表单
 
 **没找到你想要的功能？不要紧，点击[进入文档](https://ehang-io.github.io/nps)查找吧**
@@ -225,28 +224,37 @@ p2p_port=6000
 
 | 隧道模式 | 公网端口上的协议 | 说明 |
 | --- | --- | --- |
-| `tcp` / `udp` | 任意 TCP / UDP | 承载 WireGuard（UDP）、OpenVPN、SOCKS、SS 等一切跑在 TCP/UDP 上的协议 |
+| `tcp` / `udp` | 任意 TCP / UDP | 承载 WireGuard（UDP）、OpenVPN 等一切跑在 TCP/UDP 上的协议 |
 | `socks5` | SOCKS5 + SOCKS4 + SOCKS4a | 同一端口三种都收，账号密码可选 |
-| `shadowsocks` | Shadowsocks（AEAD 2017，TCP） | 加密方式填在「认证用户名」，密码填在「认证密码」 |
 | `httpProxy` / `https` | HTTP / HTTPS 代理 | 域名与端口代理 |
 
 - **WireGuard**：只跑 UDP。把内网机器（或服务端本机）的 UDP 端口用 `mode=udp` 隧道映射出来，peer 配 WireGuard 服务端公网地址即可；`nps` 不解析报文，密钥与 peer 配置仍在 WireGuard 侧。
-- **PPTP**：控制连接是 TCP 1723，数据面走 GRE（IP 协议 47）。GRE 既不是 TCP 也不是 UDP，隧道载不动它，因此需要公网侧机器有真实 IP 并放行 GRE——这种场景请直接把 PPTP 服务端放在边界机上，`nps` 无法中转。具体做法与替代方案见下面的 [VPN 服务端](#vpn-服务端pptp--l2tp--ipsec--ikev2--sstp)。
-- **SOCKS / SOCKS5**：`mode=socks5` 的端口同时兼容三种 SOCKS 版本，客户端写 `socks4`、`socks4a`、`socks5` 都能连；不填账号密码时不做认证。
-- **Shadowsocks**：`mode=shadowsocks`，密码与加密方式来自隧道的认证用户名/密码字段，只支持 `aes-256-gcm` 与 `aes-128-gcm`（`chacha20-ietf-poly1305` 需要额外依赖，暂未提供）。不支持 SS 的 UDP 转发。
+- **PPTP**：控制连接是 TCP 1723，数据面走 GRE（IP 协议 47）。GRE 既不是 TCP 也不是 UDP，隧道载不动它，因此需要公网侧机器有真实 IP 并放行 GRE——这种场景请直接把 PPTP 服务端放在边界机上，`nps` 无法中转。具体做法与替代方案见下面的 [VPN 服务端](#vpn-服务端socks5--pptp--l2tp--ipsec--ikev2--sstp)。
+- **SOCKS / SOCKS5**：`mode=socks5` 的端口同时兼容三种 SOCKS 版本，客户端写 `socks4`、`socks4a`、`socks5` 都能连；不填账号密码时不做认证。这就是 `nps` 自己终结的那一层，不需要边界机也不需要额外服务端。
 
 ```bash
-# 建一个 shadowsocks 隧道：8388 端口，密码 s3cret
+# 建一个 socks5 隧道：1080 端口，target 留空表示按客户端请求的目标地址出网
 curl -s -X POST http://127.0.0.1:8080/api/v1/tunnels \
   -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
-  -d '{"client_id":2,"mode":"shadowsocks","port":8388,
-       "auth_user":"aes-256-gcm","auth_pass":"s3cret"}'
+  -d '{"client_id":2,"mode":"socks5","port":1080}'
 ```
 
-客户端侧用任意标准 SS 客户端连 `服务端IP:8388`，加密方式与密码同上即可访问内网。
+客户端侧把代理填成 `服务端IP:1080`（需要远端解析域名时用 `socks5h://`），出口就是该隧道绑定的客户端所在内网。
 
-### VPN 服务端（PPTP / L2TP / IPsec / IKEv2 / SSTP）
+### VPN 服务端（SOCKS5 / PPTP / L2TP / IPsec / IKEv2 / SSTP）
 `nps` 仍然不实现 VPN 协议栈——GRE 与原生 ESP 既不是 TCP 也不是 UDP，隧道里没有能装下它们的封装——但它能算清每个协议该怎么落地，并把服务端配置生成出来。
+
+#### 五分钟上手
+
+只想先把 VPN 连上，按这三步走，别的参数全部用默认值：
+
+1. **加账号**：**穿透管理 → VPN 服务 → 账号管理**，填用户名和密码（8 位以上）保存。可以加多个，也能只给某个协议用。
+2. **生成计划**：切到**部署计划**，点一个协议（不知道选哪个就选带「推荐」标记的 SSTP），填客户端要连的地址（如 `vpn.example.com`），点「生成部署计划」。
+3. **照抄结果**：右栏从上到下就是答案——建哪条隧道、客户端填什么、边界机上依次执行什么、哪些坑不能踩。隧道那列点「新建隧道」会带着端口和目标跳过去，配置文件点「复制」直接拿走。
+
+下面三样已经替你填好，不用管：客户端地址池（`192.168.100.0/24`）、下发的 DNS（`1.1.1.1,8.8.8.8`）、会话上报的地址与密钥（当前后台地址 + `nps.conf` 的 `api_key`）。要改再展开「高级选项」。
+
+唯一需要提前准备的是**边界机**：SSTP / L2TP 要一台内网 Linux 装 accel-pppd，IKEv2 / IPsec 要装 strongSwan；SOCKS5 什么都不用装，`nps` 自己就是服务端。
 
 后台入口：**穿透管理 → VPN 服务**，分四页：
 
@@ -259,11 +267,14 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/tunnels \
 
 | 协议 | 数据面 | 承载方式 | 服务端实现 |
 | --- | --- | --- | --- |
+| `socks5` | SOCKS5 / SOCKS4 / SOCKS4a（TCP） | 一条 `mode=socks5` 隧道，`nps` 自己终结 | nps 内置，无需额外部署 |
 | `sstp` | TLS 上的 PPP（TCP 443） | 一条 `mode=tcp` 隧道透传 | accel-pppd |
 | `ikev2` | IKE UDP 500 + ESP over UDP 4500 | 两条 `mode=udp` 隧道 | strongSwan |
 | `l2tp` | L2TP UDP 1701 + IPsec NAT-T 4500 | 三条 `mode=udp` 隧道 | accel-pppd + strongSwan |
 | `pptp` | GRE（IP 协议 47） | 无法透传，边界机终结 | accel-pppd |
 | `ipsec` | 原生 ESP（IP 协议 50） | 无法透传，边界机终结 | strongSwan |
+
+`socks5` 是唯一不需要额外服务端的协议：它既不用账号文件也不用地址池，部署计划里填的 `pool` / `dns` / `psk` 对它无效，出口由隧道绑定的客户端决定（`target` 留空）。
 
 账号存在 `conf/vpn_accounts.json`（`0600`），密码只进不出：页面与接口都只显示「已设置」，不会回显明文。账号可以限定协议（留空表示全部协议通吃），停用后生成配置时不再带上它。
 
@@ -296,7 +307,7 @@ PPP 会话在边界机的 accel-pppd 里，`nps` 看不到，所以由 accel-ppp
 3. 下线脚本报一次 `closed`，这段流量并进账号的累计总计。
 4. 超过 3 分钟没有上报按离线清理，同样结算流量；重复 `closed` 不会重复累加。
 
-落盘后要做的一件事：把脚本里的 `NPS_API` 与 `NPS_KEY` 改成边界机能访问到的地址和后台「鉴权与 API」里生成的 `api_key`。不改的话会话上报会 401，后台在线数一直是 0。
+上报地址与密钥不用手工改：部署计划会把**当前访问后台的地址**和 `nps.conf` 里的 `api_key` 直接写进两个脚本。只有后台还没配 `api_key` 时脚本里才会留占位值 `YOUR_API_KEY`，这时在线数一直是 0——先在**系统设置**里生成一个即可；也可以在部署页的「高级选项」里单独填一个上报密钥。
 
 strongSwan 没有 `ip-up` 这类钩子，IKEv2/IPsec 的在线客户端需要自己在边界机轮询 `swanctl --list-sas` 后 POST 到同一个接口；部署计划里会给出这条提示。
 

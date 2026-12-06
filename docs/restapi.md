@@ -121,9 +121,9 @@ curl -u admin:123 http://127.0.0.1:8080/api/v1/tunnels
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `client_id` | int | 必填，隧道归属的客户端 |
-| `mode` | string | `tcp` `udp` `socks5` `shadowsocks` `httpProxy` `ftp` `secret` `p2p` `file`，默认 `tcp` |
+| `mode` | string | `tcp` `udp` `socks5` `httpProxy` `ftp` `secret` `p2p` `file`，默认 `tcp` |
 | `port` | int | 服务端公网端口，`secret`/`p2p` 忽略 |
-| `target` | string | 内网目标 `host:port`，`socks5`/`shadowsocks`/`file` 可空 |
+| `target` | string | 内网目标 `host:port`，`socks5`/`file` 可空 |
 | `remark` | string | 备注 |
 | `status` | bool | 创建后是否立即启动，默认 `true` |
 | `local_proxy` | bool | 目标是否由客户端本地解析（目标在客户端那侧） |
@@ -131,8 +131,8 @@ curl -u admin:123 http://127.0.0.1:8080/api/v1/tunnels
 | `ip_acl` | string | 允许访问的来源，逗号分隔；支持单 IP、CIDR、`192.168.1.*`；空则用全局 `allow_ip` |
 | `ip_deny` | string | 拒绝的来源，优先级高于 `ip_acl` |
 | `conn_rate` | int | 每个来源每秒新建连接上限，0 用全局值 |
-| `auth_user` | string | TCP 隧道 Basic 认证用户名；`shadowsocks` 隧道填加密方式（`aes-256-gcm` / `aes-128-gcm`） |
-| `auth_pass` | string | TCP 隧道 Basic 认证密码；`shadowsocks` 隧道填密码 |
+| `auth_user` | string | TCP 隧道 Basic 认证用户名 |
+| `auth_pass` | string | TCP 隧道 Basic 认证密码 |
 | `tls_enable` | bool | TCP 隧道用 TLS 承载，访问者必须用 TLS 连接 |
 | `tls_cert_file` | string | 隧道专用证书，需与 `tls_key_file` 成对出现；空则用 `bridge_cert_file` 或内建自签证书 |
 | `tls_key_file` | string | 隧道专用私钥 |
@@ -227,7 +227,7 @@ curl -s -X POST "$API/vpn/plan" -H "Authorization: Bearer $KEY" \
 
 | 字段 | 说明 |
 | --- | --- |
-| `protocol` | `pptp` `l2tp` `ipsec` `ikev2` `sstp` |
+| `protocol` | `socks5` `pptp` `l2tp` `ipsec` `ikev2` `sstp` |
 | `public_host` | 客户端要连的公网域名/IP，证书默认也用它 |
 | `target` | 内网 VPN 服务端地址 `host[:port]`，走隧道时必填 |
 | `pool` | 分给客户端的地址池 CIDR，默认 `192.168.100.0/24` |
@@ -236,7 +236,9 @@ curl -s -X POST "$API/vpn/plan" -H "Authorization: Bearer $KEY" \
 | `cert_cn` | 证书 CN，默认取 `public_host` |
 | `users` | `pptp` `l2tp` `sstp` `ikev2` 需要，密码不回显；留空则用账号管理里对该协议有效的账号 |
 | `report_url` | 会话上报地址，写进生成的记账脚本；留空则脚本里是占位值 |
-| `report_key` | 上报用的 `api_key`，同样写进脚本 |
+| `report_key` | 上报用的 `api_key`，同样写进脚本；留空则取 `nps.conf` 的 `api_key`，两边都没有才写占位值 |
+
+`/vpn/protocols` 的每项还带 `scene`（一句话适用场景）与 `recommended`（只标一个，后台据此排序与提示），是给后台页面用的说明字段，纯增量。
 
 响应里的 `tunnels` 是待建映射，`files` 是配置文本（`path` + `content`），`steps` 是命令与顺序，`warnings` 是限制与坑。接口不写文件、不启动进程，`api_read_only=true` 时也能正常调用。
 

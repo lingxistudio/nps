@@ -35,7 +35,7 @@ func TestParsePool(t *testing.T) {
 	if pool.GW != "192.168.200.1" || pool.From != "192.168.200.2" || pool.To != "192.168.200.254" {
 		t.Fatalf("地址池边界不对: %+v", pool)
 	}
-	if got, _ := parsePool(""); got.CIDR != defaultPool {
+	if got, _ := parsePool(""); got.CIDR != DefaultPool {
 		t.Fatalf("空地址池应当回退到默认值，得到 %s", got.CIDR)
 	}
 	if _, err := parsePool("192.168.200.0/30"); err == nil {
@@ -43,6 +43,66 @@ func TestParsePool(t *testing.T) {
 	}
 	if _, err := parsePool("fd00::/64"); err == nil {
 		t.Fatal("IPv6 地址池应当报错")
+	}
+}
+
+func TestBuildPlanSOCKS5NeedsNoBackend(t *testing.T) {
+	// socks5 是 nps 自己终结的那一层：不给账号、不给 target 也应当出计划
+	plan, err := BuildPlan(Request{Protocol: "socks5", PublicHost: "nps.example.com"})
+	if err != nil {
+		t.Fatalf("socks5 不需要账号文件，生成计划不应报错: %v", err)
+	}
+	if plan.Transport != TransportTunnel {
+		t.Fatalf("socks5 应当能走隧道，得到 %s", plan.Transport)
+	}
+	if len(plan.Tunnels) != 1 {
+		t.Fatalf("socks5 只需要一条隧道，得到 %+v", plan.Tunnels)
+	}
+	spec := plan.Tunnels[0]
+	if spec.Mode != "socks5" || spec.Port != socks5Port {
+		t.Fatalf("socks5 隧道参数不对: %+v", spec)
+	}
+	if spec.Target != "" {
+		t.Fatalf("socks5 的 target 应当留空（按客户端请求出网），得到 %q", spec.Target)
+	}
+	if len(plan.Files) != 0 {
+		t.Fatalf("socks5 不需要落任何服务端配置，得到 %d 个文件", len(plan.Files))
+	}
+	if plan.Client.Server != "nps.example.com:1080" || plan.Client.Kind != "SOCKS5" {
+		t.Fatalf("客户端提示不对: %+v", plan.Client)
+	}
+	if !hasWarning(plan.Warnings, "UDP") {
+		t.Fatalf("应当提示 socks5 只承载 TCP: %v", plan.Warnings)
+	}
+}
+
+func TestProtocolsOnlyKeepSupportedVPNs(t *testing.T) {
+	// VPN 服务页只保留这六个协议，多一个少一个都要在这里改，避免文档与能力表漂移
+	want := []string{"socks5", "pptp", "l2tp", "ipsec", "ikev2", "sstp"}
+	got := Protocols()
+	if len(got) != len(want) {
+		t.Fatalf("协议数量应当是 %d，得到 %d: %+v", len(want), len(got), got)
+	}
+	for i, name := range want {
+		if got[i].Name != name {
+			t.Fatalf("第 %d 个协议应当是 %s，得到 %s", i+1, name, got[i].Name)
+		}
+	}
+}
+
+// 部署页把 Scene 直接印在协议卡片上，推荐标记只有一个：缺了就是空白卡片或两个「推荐」
+func TestProtocolsExplainThemselves(t *testing.T) {
+	recommended := 0
+	for _, p := range Protocols() {
+		if strings.TrimSpace(p.Scene) == "" {
+			t.Fatalf("%s 缺少一句话场景说明", p.Name)
+		}
+		if p.Recommended {
+			recommended++
+		}
+	}
+	if recommended != 1 {
+		t.Fatalf("推荐协议应当恰好一个，得到 %d", recommended)
 	}
 }
 
