@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"ehang.io/nps/lib/file"
@@ -98,15 +99,30 @@ type vpnServiceRow struct {
 	HasMode   bool
 	Mode      string
 	Direct    bool
-	BlockKey  string
-	Enabled   bool
-	Running   bool
-	ProbeOK   bool
-	ProbeCode string
-	ProbeAddr string
+	// BlockKey 是这一行完全没有启用表单时的原因词条（目前只有 SOCKS5）
+	BlockKey string
+	// RelayWarnKey 是「拓扑选到中继时」的就地警告词条，只有能直连、不能中继的协议才有
+	RelayWarnKey string
+	Enabled      bool
+	Running      bool
+	ProbeOK      bool
+	ProbeCode    string
+	ProbeAddr    string
+	// ProbeCmd 是查占用命令原文（中英文界面都照原样显示，所以可以直接渲染）
+	ProbeCmd string
+	// DaemonKey 是该协议守护进程的提示词条，探测不通时告诉用户该装/该起哪个服务
+	DaemonKey string
 	Conns     int64
 	RxBytes   int64
 	TxBytes   int64
+}
+
+// serviceEntry 把一行和它的原始配置绑在一起。
+// 后端探测要用到 RelayService，而探测要等所有行都拼完才能并发跑，
+// 所以行建好之后不能只留 vpnServiceRow。
+type serviceEntry struct {
+	row vpnServiceRow
+	svc vpn.RelayService
 }
 
 // vpnAccountRow 是账号表的一行。密码不回显，只留长度用于「已设置」提示。
@@ -368,11 +384,14 @@ func at(list []string, i int) string {
 func (s *VpnController) renderServices(errMsg string, saved bool) {
 	saved_ := vpn.GetServices().List()
 	running := vpn.Relay().Running()
-	rows := make([]vpnServiceRow, 0, len(saved_))
+	entries := make([]serviceEntry, 0, len(saved_)+len(vpn.Protocols()))
 	seen := make(map[string]bool, len(saved_))
 	for _, svc := range saved_ {
 		seen[svc.Protocol] = true
-		rows = append(rows, s.serviceRow(svc, svc.Enabled && running[svc.Protocol]))
+		entries = append(entries, serviceEntry{
+			row: s.serviceRow(svc, svc.Enabled && running[svc.Protocol]),
+			svc: svc,
+		})
 	}
 	// 协议表里的其它协议也列出来。默认给直连：nps 与守护进程同机是绝大多数部署，
 	// 也是唯一能让 PPTP / IKEv2 跑起来的拓扑，不该让用户先去理解「中继」再改回来。
@@ -380,16 +399,45 @@ func (s *VpnController) renderServices(errMsg string, saved bool) {
 		if seen[p.Name] {
 			continue
 		}
-		rows = append(rows, s.serviceRow(vpn.RelayService{
+		svc := vpn.RelayService{
 			Protocol: p.Name,
 			Mode:     vpn.ModeDirect,
 			Ports:    vpn.DirectPorts(p),
-		}, false))
+		}
+		entries = append(entries, serviceEntry{row: s.serviceRow(svc, false), svc: svc})
+	}
+	probeEntries(entries)
+
+	rows := make([]vpnServiceRow, len(entries))
+	for i := range entries {
+		rows[i] = entries[i].row
 	}
 	s.Data["services"] = rows
 	s.Data["err"] = errMsg
 	s.Data["saved"] = saved
 	s.display("vpn/services")
+}
+
+// probeEntries 并发探测所有已启用的入口。
+//
+// 探测要真的去拨号：目标在另一台机器且不可达时会等满 probeTimeout，
+// 六个入口串行探下来页面能卡住好几秒。各条探测彼此独立、不共享可变状态，
+// 所以直接开 goroutine，等全部回来再渲染。
+func probeEntries(entries []serviceEntry) {
+	var wg sync.WaitGroup
+	for i := range entries {
+		if !entries[i].row.Enabled {
+			// 没启用的协议没必要每次渲染都去拨号
+			continue
+		}
+		wg.Add(1)
+		go func(e *serviceEntry) {
+			defer wg.Done()
+			p, _ := vpn.Lookup(e.svc.Protocol)
+			applyProbe(&e.row, vpn.ProbeEntry(p, e.svc))
+		}(&entries[i])
+	}
+	wg.Wait()
 }
 
 // serviceRow 把协议能力、端口、运行状态与后端探测合成一行，模板只读这些字段
@@ -423,19 +471,35 @@ func (s *VpnController) serviceRow(svc vpn.RelayService, running bool) vpnServic
 		Direct:    direct,
 		// 每个协议不能走某条路的原因不一样（GRE / 固定端口 / 没有服务端监听），
 		// 页面按协议取对应那条说明，不要一句「不支持」打发
-		BlockKey: "info-vpnedge" + svc.Protocol,
-		Enabled:  svc.Enabled,
-		Running:  running,
-		Conns:    conns,
-		RxBytes:  rx,
-		TxBytes:  tx,
+		BlockKey:  "info-vpnedge" + svc.Protocol,
+		Enabled:   svc.Enabled,
+		Running:   running,
+		DaemonKey: daemonKeyFor(svc.Protocol),
+		Conns:     conns,
+		RxBytes:   rx,
+		TxBytes:   tx,
 	}
-	row.HasMode = row.CanRelay && row.CanDirect
-	// 只探测已启用的入口：没启用的协议没必要每次渲染都去拨号
-	if svc.Enabled {
-		applyProbe(&row, vpn.ProbeEntry(p, svc))
+	// 有表单就给拓扑下拉：只有 SSTP 两条路都通，其余协议要么只能直连
+	// （GRE / 固定端口走不了中继），要么根本没有服务端监听。把两个选项都摆出来、
+	// 再就地说明另一条为什么走不通，比直接藏掉那个选项更让人明白。
+	row.HasMode = row.CanRelay || row.CanDirect
+	if row.HasMode && !row.CanRelay {
+		row.RelayWarnKey = row.BlockKey
 	}
+	// 探测挪到 probeEntries 并发跑了，这里只负责把这一行拼出来
 	return row
+}
+
+// daemonKeyFor 返回该协议守护进程的提示词条 id。
+// 没有外部守护进程的协议（SOCKS5 是 nps 自己内置的）返回空，页面就不显示这一行。
+func daemonKeyFor(protocol string) string {
+	switch protocol {
+	case "pptp", "l2tp", "sstp":
+		return "info-vpndaemon-accel"
+	case "ikev2", "ipsec":
+		return "info-vpndaemon-strongswan"
+	}
+	return ""
 }
 
 // applyProbe 把多端口探测的结果压成一行展示。
@@ -447,6 +511,7 @@ func applyProbe(row *vpnServiceRow, probes []vpn.ProbeResult) {
 	}
 	ok := true
 	code := ""
+	cmd := ""
 	addrs := make([]string, 0, len(probes))
 	for _, p := range probes {
 		addrs = append(addrs, p.Target)
@@ -455,6 +520,8 @@ func applyProbe(row *vpnServiceRow, probes []vpn.ProbeResult) {
 			// 端口对不上比「拒绝连接」更具体，优先展示它
 			if code == "" || p.Code == vpn.ProbePortMismatch {
 				code = p.Code
+				// 命令跟着结论走：多端口里哪条不通，就给那条的查占用命令
+				cmd = p.Cmd
 			}
 			continue
 		}
@@ -463,6 +530,7 @@ func applyProbe(row *vpnServiceRow, probes []vpn.ProbeResult) {
 			// 「看不出是哪个进程」的限定，压成通用 ok 会让 500 上系统自带的
 			// IKE 服务看起来像是我们的守护进程
 			code = p.Code
+			cmd = p.Cmd
 		}
 	}
 	row.ProbeOK = ok
@@ -470,6 +538,7 @@ func applyProbe(row *vpnServiceRow, probes []vpn.ProbeResult) {
 		code = vpn.ProbeOK
 	}
 	row.ProbeCode = code
+	row.ProbeCmd = cmd
 	row.ProbeAddr = strings.Join(addrs, ", ")
 }
 

@@ -1,4 +1,4 @@
-﻿﻿﻿﻿<div class="wrapper wrapper-content animated fadeInRight">
+﻿﻿<div class="wrapper wrapper-content animated fadeInRight">
     {{template "vpn/nav.html" .}}
 
     <div class="row">
@@ -20,12 +20,11 @@
                     <table class="table table-bordered table-sm">
                         <thead>
                         <tr>
-                            <th langtag="word-scheme"></th>
+                            <th langtag="word-vpnprotocol"></th>
                             <th langtag="word-vpnservicestate"></th>
-                            <th langtag="word-serverport"></th>
-                            <th langtag="word-vpnservicetarget"></th>
+                            <th langtag="word-vpnserviceconfig"></th>
                             <th langtag="word-vpnflowhistory"></th>
-                            <th></th>
+                            <th langtag="word-vpndelete"></th>
                         </tr>
                         </thead>
                         <tbody>
@@ -34,6 +33,10 @@
                             <td>
                                 <strong langtag="{{.TitleKey}}">{{.Title}}</strong>
                                 <div class="small text-muted" langtag="{{.SceneKey}}">{{.Scene}}</div>
+                                {{/* 协议声明要开哪些端口。放进这一列而不是配置列，
+                                     是因为 GRE / ESP 没有端口、表单里根本不会出现，
+                                     只有这里能提醒用户去防火墙按协议放行 */}}
+                                <div class="small m-t-xs"><code>{{.PortsText}}</code></div>
                             </td>
                             <td>
                                 {{if not .Enabled}}
@@ -51,15 +54,32 @@
                                     <span class="label label-warning" langtag="word-vpnservicenolisten"></span>
                                     {{end}}
                                 {{end}}
+                                {{if eq true .Enabled}}
+                                {{/* 探测跟着状态走：徽章说「在跑」，下面就该说
+                                     它在哪个地址上应答、不通时下一步做什么 */}}
+                                <div class="small m-t-xs {{if eq true .ProbeOK}}text-muted{{else}}text-danger{{end}}">
+                                    <span langtag="word-vpnprobe"></span>
+                                    <code>{{.ProbeAddr}}</code>
+                                    <span langtag="info-vpnprobe{{.ProbeCode}}"></span>
+                                    {{if .ProbeCmd}}
+                                    <div class="m-t-xs">
+                                        <span langtag="word-vpnprobecmd"></span>
+                                        <code class="text-muted">{{.ProbeCmd}}</code>
+                                    </div>
+                                    {{end}}
+                                    {{if and (ne .ProbeCode "ok") .DaemonKey}}
+                                    <div class="m-t-xs"><span langtag="{{.DaemonKey}}"></span></div>
+                                    {{end}}
+                                </div>
+                                {{end}}
                             </td>
-                            <td><code>{{.PortsText}}</code></td>
                             <td>
                                 {{if or .CanRelay .CanDirect}}
                                 <form method="post" action="{{$.web_base_url}}/vpn/service/save" class="form-inline">
                                     <input type="hidden" name="protocol" value="{{.Protocol}}">
                                     <input type="hidden" name="enabled" value="{{if eq true .Enabled}}0{{else}}1{{end}}">
                                     {{if eq true .HasMode}}
-                                    <select name="mode" class="form-control input-sm" style="width:auto">
+                                    <select name="mode" class="form-control input-sm js-mode" style="width:auto">
                                         <option value="direct" {{if eq true .Direct}}selected{{end}} langtag="word-vpnmodedirect"></option>
                                         <option value="relay" {{if not .Direct}}selected{{end}} langtag="word-vpnmoderelay"></option>
                                     </select>
@@ -74,8 +94,8 @@
                                                 <input class="form-control input-sm" type="number" min="1" max="65535"
                                                        name="port" style="width:7em" value="{{.Port}}">
                                             </td>
-                                            <td class="text-muted">&rarr;</td>
-                                            <td>
+                                            <td class="text-muted js-arrow">&rarr;</td>
+                                            <td class="js-target">
                                                 <input class="form-control input-sm" type="text"
                                                        name="target" style="width:13em" value="{{.Target}}"
                                                        placeholder="127.0.0.1:10443">
@@ -84,6 +104,10 @@
                                         {{end}}
                                         </tbody>
                                     </table>
+                                    {{if .RelayWarnKey}}
+                                    <div class="alert alert-warning m-b-xs js-relay-warn" style="display:none"
+                                         langtag="{{.RelayWarnKey}}"></div>
+                                    {{end}}
                                     {{if eq true .Enabled}}
                                     <button class="btn btn-white btn-xs" type="submit"
                                             langtag="word-vpnservicestop"></button>
@@ -91,28 +115,20 @@
                                     <button class="btn btn-primary btn-xs" type="submit"
                                             langtag="word-vpnservicestart"></button>
                                     {{end}}
+                                    <div class="small text-muted m-t-xs js-hint-direct"
+                                         style="display:none" langtag="info-vpnservicedirect"></div>
+                                    <div class="small text-muted m-t-xs js-hint-relay"
+                                         style="display:none" langtag="info-vpnservicetarget"></div>
                                 </form>
-                                {{if eq true .Direct}}
-                                <div class="small text-muted m-t-xs" langtag="info-vpnservicedirect"></div>
-                                {{else}}
-                                <div class="small text-muted m-t-xs" langtag="info-vpnservicetarget"></div>
-                                {{end}}
-                                {{if eq true .Enabled}}
-                                <div class="small m-t-xs {{if eq true .ProbeOK}}text-muted{{else}}text-danger{{end}}">
-                                    <span langtag="word-vpnprobe"></span>
-                                    <code>{{.ProbeAddr}}</code>
-                                    <span langtag="info-vpnprobe{{.ProbeCode}}"></span>
-                                </div>
-                                {{end}}
                                 {{else}}
                                 <span class="small text-muted" langtag="{{.BlockKey}}"></span>
                                 {{end}}
                             </td>
                             <td class="small">
                                 {{if or .CanRelay .CanDirect}}
-                                <span langtag="word-vpnconns"></span> {{.Conns}} /
-                                <span langtag="word-vpnrx"></span> {{.RxBytes}}B /
-                                <span langtag="word-vpntx"></span> {{.TxBytes}}B
+                                <span langtag="word-vpnconns"></span> {{.Conns}}<br>
+                                <span langtag="word-vpnrx"></span> <span data-bytes="{{.RxBytes}}">-</span><br>
+                                <span langtag="word-vpntx"></span> <span data-bytes="{{.TxBytes}}">-</span>
                                 {{else}}<span class="text-muted">n/a</span>{{end}}
                             </td>
                             <td>
@@ -144,3 +160,38 @@
         </div>
     </div>
 </div>
+
+<script type="text/javascript">
+    // 每行一份表单，三件事要跟着「拓扑」下拉一起变：
+    //   1. 直连没有「转发到」这一层，目标输入框藏起来（填了也会被忽略）；
+    //   2. 有些协议根本走不了中继（GRE 没有端口 / 500-4500 是固定端口），
+    //      选到中继就地说明原因并禁用提交，免得用户点下去只吃到一个报错；
+    //   3. 两段提示各对应一种拓扑。
+    function syncVpnServiceForm(form) {
+        var select = form.find(".js-mode");
+        var mode = select.length ? select.val() : (form.find("input[name=mode]").val() || "direct");
+        var relay = mode === "relay";
+
+        form.find(".js-target, .js-arrow").toggle(relay);
+        form.find(".js-hint-direct").toggle(!relay);
+        form.find(".js-hint-relay").toggle(relay);
+
+        var warn = form.find(".js-relay-warn");
+        var blocked = warn.length > 0 && relay;
+        warn.toggle(blocked);
+        form.find("button[type=submit]").prop("disabled", blocked);
+    }
+
+    $(function () {
+        $("form[action$='/vpn/service/save']").each(function () {
+            syncVpnServiceForm($(this));
+        }).find(".js-mode").on("change", function () {
+            syncVpnServiceForm($(this).closest("form"));
+        });
+
+        // 原始字节数没有单位意义，交给 language.js 里的 changeunit 换算
+        $('[data-bytes]').each(function () {
+            $(this).text(changeunit(parseInt($(this).attr('data-bytes'), 10) || 0));
+        });
+    });
+</script>

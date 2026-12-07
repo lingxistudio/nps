@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/astaxie/beego"
 )
@@ -36,6 +37,67 @@ func TestProbeBackendTCP(t *testing.T) {
 	if got := ProbeBackend("tcp", "127.0.0.1"); got.Code != ProbeBadAddr {
 		t.Fatalf("host without port should be bad addr: %+v", got)
 	}
+}
+
+// 探测不通时页面那句话必须有下文：Cmd 是能直接复制执行的查占用命令。
+// 而且它会被原样渲染到中英文两个界面上，只能是纯命令，夹中文就会在英文界面露出来。
+func TestProbeFailureCarriesExecutableCommand(t *testing.T) {
+	cases := []struct {
+		name string
+		got  ProbeResult
+		want bool // 是否应该带命令
+	}{
+		{"tcp refused", ProbeBackend("tcp", "127.0.0.1:"+strconv.Itoa(freePort(t, "tcp"))), true},
+		{"tcp listening", ProbeBackend("tcp", mustListenTCP(t)), false},
+	}
+	for _, c := range cases {
+		if c.want && c.got.Cmd == "" {
+			t.Errorf("%s: 探测结论 %q 却没有给出查占用命令，页面上会是一句没有下文的话", c.name, c.got.Code)
+		}
+		if !c.want && c.got.Cmd != "" {
+			t.Errorf("%s: 已经确认有进程在听，不该再让人去查占用: %q", c.name, c.got.Cmd)
+		}
+		for _, r := range c.got.Cmd {
+			if unicode.Is(unicode.Han, r) {
+				t.Errorf("%s: Cmd 会被渲染到英文界面，不能含中文: %q", c.name, c.got.Cmd)
+				break
+			}
+		}
+	}
+}
+
+// UDP 判为「已绑定」时不该再让人查占用——已经确定有人绑着了
+func TestUDPPBoundHasNoCommand(t *testing.T) {
+	if _, known := udpBoundLocal(0); !known {
+		t.Skip("udp bind enumeration is not available on this platform")
+	}
+	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("listen udp: %v", err)
+	}
+	defer c.Close()
+	// 缓存必须在绑定之后清：上面查 known 时已经把 netstat 结果缓存了，
+	// 不清的话探测会读到「还没绑定」的那张表，把已绑定误报成 udpfree。
+	resetUDPBindingCache()
+	defer resetUDPBindingCache()
+
+	got := ProbeBackend("udp", c.LocalAddr().String())
+	if got.Code != ProbeUDPBound {
+		t.Fatalf("want udpbound, got %+v", got)
+	}
+	if got.Cmd != "" {
+		t.Errorf("udpbound already answered the question, cmd should be empty: %q", got.Cmd)
+	}
+}
+
+func mustListenTCP(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	return l.Addr().String()
 }
 
 // resetUDPBindingCache 清掉 Windows 上的 netstat 缓存。

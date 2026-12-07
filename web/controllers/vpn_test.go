@@ -176,3 +176,51 @@ func TestParseRelayPortsRejectsBadAndDuplicatePort(t *testing.T) {
 		t.Fatalf("duplicate port must be rejected: %v", err)
 	}
 }
+
+// 服务端 VPN 页：有表单的行必须给出拓扑下拉，走不了中继的协议还要带上
+// 就地警告词条。
+//
+// 两个方向都锁死：把选项藏掉，用户只会以为页面少了功能；不给警告，
+// 用户只能点下启用、吃一个报错才知道 GRE / 固定端口走不了中继
+// （info-vpnedge* 那批词条就是为这句准备的）。
+func TestServiceRowModeOptions(t *testing.T) {
+	c := &VpnController{}
+	cases := []struct {
+		protocol string
+		hasForm  bool
+		wantWarn bool
+	}{
+		{protocol: "sstp", hasForm: true, wantWarn: false}, // 两条路都通
+		{protocol: "pptp", hasForm: true, wantWarn: true},  // GRE 没有端口
+		{protocol: "l2tp", hasForm: true, wantWarn: true},
+		{protocol: "ipsec", hasForm: true, wantWarn: true},
+		{protocol: "ikev2", hasForm: true, wantWarn: true},
+		{protocol: "socks5", hasForm: false, wantWarn: false}, // 没有服务端监听
+	}
+	for _, tc := range cases {
+		p, ok := vpn.Lookup(tc.protocol)
+		if !ok {
+			t.Fatalf("%s missing from protocol table", tc.protocol)
+		}
+		row := c.serviceRow(vpn.RelayService{
+			Protocol: tc.protocol,
+			Mode:     vpn.ModeDirect,
+			Ports:    vpn.DirectPorts(p),
+		}, false)
+
+		if got := row.CanRelay || row.CanDirect; got != tc.hasForm {
+			t.Errorf("%s: row would show a form=%v, want %v", tc.protocol, got, tc.hasForm)
+		}
+		// 拓扑下拉必须和「有没有表单」一致，否则模板会渲染出没有提交按钮的下拉框
+		if row.HasMode != tc.hasForm {
+			t.Errorf("%s: HasMode=%v, want %v", tc.protocol, row.HasMode, tc.hasForm)
+		}
+		if got := row.RelayWarnKey != ""; got != tc.wantWarn {
+			t.Errorf("%s: RelayWarnKey=%q, want warning=%v", tc.protocol, row.RelayWarnKey, tc.wantWarn)
+		}
+		// 警告词条必须真的存在，否则页面上会原样显示 Missing language string
+		if row.RelayWarnKey != "" && !strings.HasPrefix(row.RelayWarnKey, "info-vpnedge") {
+			t.Errorf("%s: unexpected warning key %q", tc.protocol, row.RelayWarnKey)
+		}
+	}
+}

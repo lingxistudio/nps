@@ -1083,6 +1083,108 @@ IKEv2 直连启用 500 后页面结论为 `udpbound`（不再是「探不出结�
 ICMP 回退的「收到端口不可达」分支在本机也拿不到（Windows 上 Go 不报 `WSAECONNRESET`），
 两个平台的枚举路径都不可用时才会走到那里。
 
+## 0.37.2 探测结论指向的命令从未上过页面
+
+**现象**：服务端 VPN 页面只显示一句结论，例如 PPTP 的「连接被拒绝，这个端口上没有进程在监听」
+以及 IKEv2 的「UDP 没有握手，nps 探不出来，请到那台机器上用提示里的 ss 命令确认」。用户照着
+去找那条命令，页面上并没有——「提示」这个指向是空的，于是排查停在原地。
+
+**根因**：`ProbeResult.Detail` 一直装着真正有用的东西（`portCheckHint` 生成的查占用命令、
+ICMP 与拨号的原始错误），但三层都没把它传出去：`applyProbe` 只挑 OK/Code/Addr，
+`vpnServiceRow` 没有对应字段，`services.html` 也只渲染结论词条。也就是说这条命令
+**从 0.37.0 加入探测功能起就没在页面上出现过**。
+
+**改法**：
+- `server/vpn/probe.go`：`ProbeResult` 新增 `Cmd`，装的是命令行原文。它与 `Detail` 分开
+  是因为 `Detail` 是中文诊断（给日志与 API），而 `Cmd` 会被原样渲染到中英文两个界面上。
+  `refused` / `timeout` / `udp` / `udpfree` 之外的失败分支都填上，`ok` 与 `udpbound` 不填
+  ——那两种结论已经回答了问题，再让人查占用是多余的。
+- `web/controllers/vpn.go`：`vpnServiceRow` 增 `ProbeCmd` / `DaemonKey`；`applyProbe` 把
+  `Cmd` 跟着结论走（多端口里哪条不通就给哪条的命令）；新增 `daemonKeyFor` 按协议给出
+  守护进程词条——PPTP/L2TP/SSTP 是 accel-pppd，IKEv2/IPsec 是 strongSwan，SOCKS5 没有
+  外部守护进程所以返回空。
+- `web/views/vpn/services.html`：渲染 `Cmd`；守护进程提示的条件是 `ProbeCode != "ok"` 而
+  不是 `!ProbeOK`——`udpbound` 的 `ProbeOK` 是 true，可它恰恰只说明「有人绑着」，
+  500 上可能是系统自带的 IKE 服务，这时候最该告诉用户正主是谁。
+- `server/vpn/relay.go`：`portCheckHint` 的 Windows 分支去掉「，再按 PID 查是哪个进程」。
+  这句中文原本只进日志，`Cmd` 上了页面之后就会在英文界面露出来——这一条是自己引入
+  又当场被英文界面断言抓到的。
+- `languages.xml`：新增 `word-vpnprobecmd`（命令前缀）、`info-vpndaemon-accel`、
+  `info-vpndaemon-strongswan`；`info-vpnprobeudp` 去掉「用提示里的命令」这种自指，
+  改成「执行下方命令确认」。
+
+**验证**：真实 `nps.exe`（`web_port=18201`，junction 链入仓库 `web`）+ Playwright 走系统
+Edge（本机没有 Playwright 自带 chromium），启用 PPTP 直连 1723 与 IKEv2 直连 500/4500，
+正好复现用户贴的两条提示。中文 7 项 + 英文 3 项断言全过：
+- PPTP 行显示「连接被拒绝」+ `执行： netstat -ano -p tcp | findstr :1723` + accel-pppd 提示；
+- IKEv2 行显示 `udpbound`（不再是「探不出结论」）+ strongSwan 提示；
+- 切到英文界面后整页零中文，命令与守护进程提示仍在。
+
+单测新增 `TestProbeFailureCarriesExecutableCommand`（refused 必须带命令、`ok` 不带、
+命令里不能有汉字）与 `TestUDPPBoundHasNoCommand`。
+`go build` / `go vet` / `gofmt -l` / `go test -count=1`（14 个包）全部通过。
+
+未验证：`ProbeNoUDP` 分支的页面渲染在本机触发不了——Windows 的 netstat 枚举总能成功，
+该分支只走到过单测；Linux 的 `ss -lnup` 命令文案没有在真实 Linux 上渲染过。
+
+## 0.38.0 服务端 VPN：判定层收拢与服务页重排
+
+**为什么要动**：这一层的判据被四个地方共用（后台开关、部署计划、启动恢复、后端探测），
+但代码里有两套写法。`Save` 与 `Restore` 各判各的、连检查顺序都不一样，
+0.36.0 到 0.36.5 那一串「页面显示已启用、实际没在监听」正是判据分叉的产物：
+`Save` 早就不允许给 IKEv2 开中继了，`Restore` 却还照跑，于是每次启动都去抢 UDP 500 报错。
+能力判定本身也散在两个文件里——`relay.go` 装着 `CanRelay` / `CanDirect` / 端口派生 /
+绑定失败提示，`service_store.go` 装着 `npsOwnPorts` / `checkOwnPorts`，
+`probe.go` 还要跨文件去取 `npsOwnPorts`。
+
+**改法**：
+- 新增 `server/vpn/capability.go`：把上述判定与提示全部收拢过来，`relay.go` 只剩数据面
+  （监听、转发、会话回收）。同一件事在一个文件里说清楚，改判据时不会漏掉另一处。
+- 新增 `evaluate(svc) outcome`，成为 `Save` 与 `Restore` 唯一的判据来源，返回
+  `Protocol / Mode / Known / Ports / Block / Conflict`。判定顺序是有讲究的：
+  **先看协议与拓扑，再看端口**——`TestServiceStoreRejectsEdgeOnly` 传的是空端口列表，
+  期望拿到「不能中继」的原因，顺序反了就会拿到没有信息量的「no port to listen on」。
+- `Save` / `Remove` 落盘失败时用 `restore()` 把**内存和监听一起**还原。原先只还原内存，
+  而监听已经切到新状态了，落盘一失败就又回到「页面显示已启用、实际没在监听」。
+- `Restore` 连**已停用**的未知协议也删掉。原先只删启用的，留下的那条会在页面上
+  渲染成一行没有名字的协议，点启用还只会报「不支持」。
+- 后端探测改并发。探测要真去拨号，目标在另一台机器且不可达时会等满 `probeTimeout`，
+  六个入口串行探下来页面能卡住数秒；各条探测互不共享可变状态，直接开 goroutine。
+
+**服务页重排**（原来一行塞了协议、状态、端口、整张表单、探测、流量、删除，多端口协议
+一行能高到 200px）：
+- 收成 5 列：协议（标题 + 场景 + 声明端口）/ 状态（徽章 + 探测）/ 端口配置 / 累计流量 / 删除。
+  探测挪到状态列——徽章说「在跑」，下面就该说它在哪个地址上应答。
+- 协议列表头从 `word-scheme`（「模式」）改成 `word-vpnprotocol`（「协议」）：那一列装的
+  一直是协议名，而真正的「模式」下拉在配置列里。
+- 声明端口留在协议列而不是配置列：GRE / ESP 没有端口、表单里根本不会出现，
+  只有这里能提醒用户去防火墙按协议放行。
+- 流量走 `changeunit`，不再显示 `1234567B` 这种原始字节。
+- 新增表头词条 `word-vpnserviceconfig`（端口配置）；删除列表头补上 `word-vpndelete`。
+
+**拓扑下拉给到所有能开表单的协议**：`HasMode` 原先是 `CanRelay && CanDirect`，
+也就是只有 SSTP 有下拉，其余协议被悄悄钉死在直连。现在改成 `CanRelay || CanDirect`，
+两个选项都摆出来，选到走不通的那条就地显示 `info-vpnedge*` 词条并禁用提交。
+`info-vpnedge{pptp,l2tp,ipsec,ikev2}` 这批词条一直躺在 `languages.xml` 里没被引用过，
+现在有了用处；直连时转发目标输入框一并隐藏（填了也会被忽略）。
+
+**验证**：
+- 单测新增 8 个：`TestEvaluateAgreesBetweenSaveAndRestore`（Save 接受的组合 Restore 必须保留、
+  Save 拒绝的 Restore 必须关掉——这条不变式就是防 0.36.x 复发）、判定顺序、直连清 target、
+  未知协议识别与清理、占用冲突提示、以及控制器侧 `TestServiceRowModeOptions`
+  （六个协议各自的表单 / 警告词条）。
+- 真实 `nps.exe`（`web_port=18141`，junction 链入仓库 `web`）+ Playwright 走系统 Edge：
+  **31 项断言全过**（结构 14、交互 8、启用中继 5、启用直连 3、停用 1），页面错误 0。
+  其中启中继那条推了真实字节进18451 → 18141 的转发，确认 `changeunit` 换算出单位；
+  停用后 18451 确实关闭。
+- 几何检查 12 项全过：无横向滚动、6 行 × 5 单元格、无单元格被撑破、无可见控件重叠。
+  列宽在有探测时是 `[207,356,587,69,48]`，无探测时 `[257,63,819,93,35]`。
+- `go build` / `go vet` / `gofmt -l` / `go test -count=1` 全部通过。
+
+未验证：`persist()` 失败的回滚路径只在代码上成立，没有真的制造一次写盘失败（要让
+`conf/vpn_services.json` 不可写，本机得先改目录权限）；并发探测的提速幅度没有量化，
+只验证了结果与串行一致。
+
 
 
 

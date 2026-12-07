@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -19,7 +18,6 @@ import (
 	"time"
 
 	"ehang.io/nps/lib/common"
-	"github.com/astaxie/beego"
 	"github.com/astaxie/beego/logs"
 )
 
@@ -92,125 +90,102 @@ func (s *ServiceStore) Get(protocol string) (RelayService, bool) {
 	return svc, ok
 }
 
-// npsOwnPorts 列出 nps 自己已经在监听的端口。VPN 入口跟它们撞上就会「页面显示已启用、
-// 但流量被 nps 自己的域名代理 / 后台接管」，Windows 上两边还能双双 bind 成功，
-// 是最难查的一类故障，所以在启用前就拦下来。
-func npsOwnPorts() map[int]string {
-	out := make(map[int]string)
-	add := func(key, label string, extra int) {
-		v := strings.TrimSpace(beego.AppConfig.String(key))
-		if v == "" {
-			return
-		}
-		base, err := strconv.Atoi(v)
-		if err != nil || base <= 0 {
-			return
-		}
-		for i := 0; i <= extra; i++ {
-			out[base+i] = label
-		}
-	}
-	add("web_port", "后台管理 web_port", 0)
-	add("http_proxy_port", "域名代理 http_proxy_port", 0)
-	add("https_proxy_port", "域名代理 https_proxy_port", 0)
-	add("bridge_port", "客户端接入 bridge_port", 0)
-	// p2p 会占用 p2p_port ~ p2p_port+2 三个 UDP 端口
-	add("p2p_port", "p2p_port", 2)
-	return out
-}
-
-// checkOwnPorts 在真正监听前拦掉与 nps 自身端口冲突的入口。
-// 提示必须给出两条都能立刻照做的路：改端口，或者把占用它的那项配置留空。
-// 只说「端口冲突」的话，用户不知道该去改哪一行。
-func checkOwnPorts(protocol string, ports []RelayPort) error {
-	own := npsOwnPorts()
-	for _, p := range ports {
-		if label, ok := own[p.Port]; ok {
-			suggest := p.Port + 1000
-			if suggest > 65535 {
-				suggest = p.Port - 1000
-			}
-			return fmt.Errorf("%s 想监听 %d，但这个端口已被 nps 自己占用（%s）。"+
-				"两种改法选一种：① 把上面那个端口改成 %d（客户端就连 你的域名:%d）；"+
-				"② 把配置里的 %s 留空并重启 nps",
-				protocol, p.Port, label, suggest, suggest, label)
-		}
-	}
-	return nil
-}
-
 // Save 写入配置并立即生效。Enabled 为 false 时只停监听、保留配置。
-// 监听起不来就把配置回滚到磁盘上的旧值，页面不会显示成已启用。
+//
+// 判定统一走 evaluate()，与 Restore 共用同一份判据：两边各判各的，就会出现
+// 「页面显示已启用、实际没在监听」这种最难查的状态。
+//
+// 顺序是「先切监听，再落盘」：监听起不来就不动配置，页面不会显示成已启用。
+// 落盘失败则用 restore 把内存和监听一起还原——只还原内存的话端口已经被关掉，
+// 页面却还写着「已启用」。
 //
 // mode 决定数据面归谁：中继由 nps 监听公网端口（守护进程可以在别的机器上），
 // 直连则由守护进程自己占公网端口，nps 只做配置与状态，不碰数据面。
 func (s *ServiceStore) Save(protocol string, ports []RelayPort, enabled bool, mode string) error {
-	protocol = strings.ToLower(strings.TrimSpace(protocol))
-	mode = NormalizeMode(mode)
-	if p, ok := Lookup(protocol); !ok {
-		return errors.New("unsupported vpn protocol: " + protocol)
-	} else if enabled {
-		if mode == ModeDirect && !CanDirect(p) {
-			return errors.New(directBlockReason(p))
-		}
-		if mode == ModeRelay && !CanRelay(p) {
-			return errors.New(relayBlockReason(p))
-		}
-	}
-	if enabled {
-		// 直连时端口由守护进程绑，但撞上 nps 自己的端口一样会「页面显示已启用、
-		// 实际流量被 nps 的域名代理接管」，所以两种情况都要拦
-		if err := checkOwnPorts(protocol, ports); err != nil {
-			return err
-		}
-	}
-	if mode == ModeDirect {
-		// 直连时「转发到」没有意义：多留一个 target 只会让人以为还在中继
-		for i := range ports {
-			ports[i].Target = ""
-		}
-	}
-	s.mu.Lock()
-	previous, had := s.services[protocol]
-	s.mu.Unlock()
-
 	svc := RelayService{
-		Protocol:  protocol,
+		Protocol:  strings.ToLower(strings.TrimSpace(protocol)),
 		Enabled:   enabled,
-		Mode:      mode,
+		Mode:      NormalizeMode(mode),
 		Ports:     append([]RelayPort(nil), ports...),
 		UpdatedAt: time.Now().Unix(),
 	}
-	if enabled && mode == ModeRelay {
-		if err := Relay().Start(protocol, svc.Ports); err != nil {
+	o := evaluate(svc)
+	if !o.Known {
+		// 协议已从表里消失（例如 0.34 移除的 shadowsocks）：启停都拒绝，
+		// 写进一条 Restore 下次又要删掉的配置没有意义
+		return errors.New(o.Block)
+	}
+	if enabled {
+		if !o.Runnable() {
+			return errors.New(o.Block)
+		}
+		if o.Conflict != "" {
+			return errors.New(o.Conflict)
+		}
+	}
+	// 判定层给的才是最终形态（直连时清掉了 target），按它落盘
+	svc.Ports = o.Ports
+	svc.Mode = o.Mode
+
+	s.mu.Lock()
+	previous, had := s.services[svc.Protocol]
+	s.mu.Unlock()
+
+	if enabled && o.Mode == ModeRelay {
+		if err := Relay().Start(svc.Protocol, svc.Ports); err != nil {
 			return err
 		}
 	} else {
-		Relay().Stop(protocol)
+		Relay().Stop(svc.Protocol)
 	}
 
-	s.mu.Lock()
-	s.services[protocol] = svc
-	s.mu.Unlock()
+	s.set(svc)
 	if err := s.persist(); err != nil {
-		// 落盘失败要把内存与监听一起还原，否则重启后配置凭空消失
-		if enabled && mode == ModeRelay {
-			Relay().Stop(protocol)
-		}
-		s.mu.Lock()
-		if had {
-			s.services[protocol] = previous
-		} else {
-			delete(s.services, protocol)
-		}
-		s.mu.Unlock()
+		s.restore(svc.Protocol, previous, had)
 		return err
 	}
-	if enabled && mode == ModeDirect {
+	if enabled && o.Mode == ModeDirect {
 		logs.Info("vpn service %s is in direct mode: the daemon itself owns port(s) %s, nps does not relay it",
-			protocol, relayPortsText(svc.Ports))
+			svc.Protocol, relayPortsText(svc.Ports))
 	}
 	return nil
+}
+
+// set 覆盖一条入口。要不要落盘由调用方决定。
+func (s *ServiceStore) set(svc RelayService) {
+	s.mu.Lock()
+	s.services[svc.Protocol] = svc
+	s.mu.Unlock()
+}
+
+// drop 删掉一条入口，同样由调用方负责落盘
+func (s *ServiceStore) drop(protocol string) {
+	s.mu.Lock()
+	delete(s.services, protocol)
+	s.mu.Unlock()
+}
+
+// restore 把内存与监听一起还原到改动前的状态。
+// 只还原内存是不够的：Save 已经把监听切到新状态了，页面会显示「已启用」而端口没人应答。
+func (s *ServiceStore) restore(protocol string, previous RelayService, had bool) {
+	if had {
+		s.set(previous)
+	} else {
+		s.drop(protocol)
+	}
+	apply(protocol, previous, had)
+}
+
+// apply 把监听切到 svc 描述的状态。落盘失败时也用它把监听切回去。
+// had 为 false 表示改动前没有这条入口，此时无论 previous 长什么样都要停掉监听。
+func apply(protocol string, svc RelayService, had bool) {
+	if had && svc.Enabled && NormalizeMode(svc.Mode) == ModeRelay {
+		if err := Relay().Start(protocol, svc.Ports); err != nil {
+			logs.Error("vpn services: cannot re-apply %s after a failed save: %v", protocol, err)
+		}
+		return
+	}
+	Relay().Stop(protocol)
 }
 
 // relayPortsText 把端口列表拼成 "443, 500" 这样的串，只给日志用
@@ -225,72 +200,71 @@ func relayPortsText(ports []RelayPort) string {
 // Remove 停掉监听并从表里删掉
 func (s *ServiceStore) Remove(protocol string) error {
 	protocol = strings.ToLower(strings.TrimSpace(protocol))
-	Relay().Stop(protocol)
 	s.mu.Lock()
+	previous, had := s.services[protocol]
 	delete(s.services, protocol)
 	s.mu.Unlock()
-	return s.persist()
+
+	Relay().Stop(protocol)
+	if err := s.persist(); err != nil {
+		// 落盘失败要把内存和监听一起放回去：否则这条入口从页面上消失，
+		// 重启后又凭空回来，而它对应的服务已经被停掉了
+		s.restore(protocol, previous, had)
+		return err
+	}
+	return nil
 }
 
 // Restore 在进程启动时把标记为 enabled 的入口重新拉起来。
 // 端口被别的程序占了只打日志：一个 VPN 入口起不来不该拖住整个 nps。
+//
+// 判定与 Save 共用 evaluate()，差别只在「不成立时怎么办」：
+// Save 把原因抛回页面让用户改，Restore 只能记日志并把配置改成停用——
+// 不改的话每次启动都去抢同一个端口、报同一遍错，页面还一直显示「已启用」。
 func (s *ServiceStore) Restore() {
 	// dirty 表示内存里的表被改过（有入口被判定为不该启用），收尾时统一落盘
 	dirty := false
 	for _, svc := range s.List() {
-		if !svc.Enabled || len(svc.Ports) == 0 {
-			continue
-		}
-		p, ok := Lookup(svc.Protocol)
-		if !ok {
-			// 协议表里已经没有这项（例如 0.34 移除的 shadowsocks）：留着只会每次启动都报错
+		o := evaluate(svc)
+		if !o.Known {
+			// 协议已经从表里消失（例如 0.34 移除的 shadowsocks）：留着只会让页面
+			// 渲染出一行没有名字的协议，点启用还只会报「不支持」
 			logs.Warn("vpn services: %s is no longer supported, dropping its config", svc.Protocol)
-			s.mu.Lock()
-			delete(s.services, svc.Protocol)
-			s.mu.Unlock()
+			s.drop(svc.Protocol)
 			dirty = true
 			continue
 		}
-		if NormalizeMode(svc.Mode) == ModeDirect {
-			// 直连模式 nps 不参与数据面，启动时唯一要做的是别留着升级前的中继监听
-			Relay().Stop(svc.Protocol)
-			if !CanDirect(p) {
-				logs.Warn("vpn services: %s cannot run in direct mode, disabling it: %s", svc.Protocol, directBlockReason(p))
-				svc.Enabled = false
-				svc.UpdatedAt = time.Now().Unix()
-				s.mu.Lock()
-				s.services[svc.Protocol] = svc
-				s.mu.Unlock()
-				dirty = true
-				continue
-			}
-			if err := checkOwnPorts(svc.Protocol, svc.Ports); err != nil {
-				// 守护进程绑不上被 nps 占着的端口，页面上会一直是「没在监听」
-				logs.Error("vpn services: %s is in direct mode but its port conflicts with nps: %v", svc.Protocol, err)
-			}
+		if !svc.Enabled {
 			continue
 		}
-		if !CanRelay(p) {
-			// 0.36.0 时这些协议还能点「启用」，配置文件里可能留着 enabled=true。
-			// 不在这里关掉的话，每次启动都会去抢 UDP 500/4500 并报 bind 失败，
-			// 而页面又显示「已启用」—— 用户只能理解成程序坏了。
-			logs.Warn("vpn services: %s cannot be relayed by nps, disabling it: %s", svc.Protocol, relayBlockReason(p))
+		switch {
+		case !o.Runnable():
+			// 配置来自更早的版本（0.36.0 允许给 IKEv2 点启用），不关掉的话每次启动
+			// 都去抢 UDP 500（本机 IKE 服务占着）并报 bind 失败，页面却还显示「已启用」
+			logs.Warn("vpn services: %s cannot be started in %s mode, disabling it: %s",
+				svc.Protocol, o.Mode, o.Block)
 			svc.Enabled = false
+			svc.Mode = o.Mode
+			svc.Ports = o.Ports
 			svc.UpdatedAt = time.Now().Unix()
-			s.mu.Lock()
-			s.services[svc.Protocol] = svc
-			s.mu.Unlock()
+			s.set(svc)
 			Relay().Stop(svc.Protocol)
 			dirty = true
-			continue
-		}
-		if err := checkOwnPorts(svc.Protocol, svc.Ports); err != nil {
+		case o.Mode == ModeDirect:
+			// 直连：nps 不碰数据面，唯一要做的是清掉升级前残留的中继监听
+			Relay().Stop(svc.Protocol)
+			if o.Conflict != "" {
+				// 守护进程绑不上被 nps 占着的端口，页面上会一直是「没在监听」
+				logs.Error("vpn services: %s is in direct mode but its port conflicts with nps: %s",
+					svc.Protocol, o.Conflict)
+			}
+		case o.Conflict != "":
 			// 配置改过（比如又把 https_proxy_port 打开了）时不能静默抢端口
-			logs.Error("vpn services: %s is enabled but cannot start: %v", svc.Protocol, err)
-			continue
-		}
-		if err := Relay().Start(svc.Protocol, svc.Ports); err != nil {
-			logs.Error("vpn services: cannot restore %s: %v", svc.Protocol, err)
+			logs.Error("vpn services: %s is enabled but cannot start: %s", svc.Protocol, o.Conflict)
+		default:
+			if err := Relay().Start(o.Protocol, o.Ports); err != nil {
+				logs.Error("vpn services: cannot restore %s: %v", o.Protocol, err)
+			}
 		}
 	}
 	if dirty {

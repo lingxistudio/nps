@@ -47,7 +47,13 @@ type ProbeResult struct {
 	Target string `json:"target"`
 	OK     bool   `json:"ok"`
 	Code   string `json:"code"`
+	// Detail 是中文的诊断说明，给日志与 API 用；后台页面不渲染它，
+	// 否则英文界面会冒出中文句子。
 	Detail string `json:"detail"`
+	// Cmd 是「谁占着这个端口」的查占用命令。它是命令行原文，
+	// 中英文界面都照原样显示，所以可以直接渲染给用户复制执行——
+	// 页面之前只渲染结论词条，这句话指向的命令从没上过页面。
+	Cmd string `json:"cmd,omitempty"`
 }
 
 // ProbeBackend 检查 proto/target 上有没有进程在应答。
@@ -73,12 +79,14 @@ func ProbeBackend(proto, target string) ProbeResult {
 	}
 	if proto != "tcp" {
 		out.Code = ProbeNoUDP
-		out.Detail = "在守护进程那台机器上执行 " + portCheckHint(proto, port) + " 确认"
+		out.Detail = "无法判断 " + proto + " 端口上有没有进程绑定，执行查占用命令确认"
+		out.Cmd = portCheckHint(proto, port)
 		return out
 	}
 	c, err := net.DialTimeout("tcp", target, probeTimeout)
 	if err != nil {
 		out.Code, out.Detail = probeFailure(err)
+		out.Cmd = portCheckHint(proto, port)
 		return out
 	}
 	_ = c.Close()
@@ -100,7 +108,9 @@ func probeUDP(proto, target string, port int) ProbeResult {
 				out.Detail = "本机有进程绑定了这个 UDP 端口（看不出是哪个进程）"
 			} else {
 				out.Code = ProbeUDPFree
-				out.Detail = "本机没有任何进程绑定这个 UDP 端口"
+				out.Detail = "本机没有任何进程绑定这个 UDP 端口，守护进程没启动，或绑在了别的端口"
+				// 结论已经是确定的「没人绑」，下一步是把守护进程拉起来，
+				// 所以不给查占用命令，页面改给守护进程提示。
 			}
 			return out
 		}
@@ -108,10 +118,15 @@ func probeUDP(proto, target string, port int) ProbeResult {
 	if code, detail := probeUDPICMP(target); code != "" {
 		out.Code, out.Detail = code, detail
 		out.OK = code == ProbeUDPBound
+		// ICMP 判定失败时唯一能自己确认的手段就是查绑定，命令照给
+		if code != ProbeUDPBound {
+			out.Cmd = portCheckHint("udp", port)
+		}
 		return out
 	}
 	out.Code = ProbeNoUDP
-	out.Detail = "UDP 没有握手，nps 探不出结论，请到那台机器上执行 " + portCheckHint("udp", port) + " 确认"
+	out.Detail = "无法判断这个 UDP 端口上有没有进程绑定，执行查占用命令确认"
+	out.Cmd = portCheckHint("udp", port)
 	return out
 }
 

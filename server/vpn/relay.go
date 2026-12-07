@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,12 +24,14 @@ import (
 	"github.com/astaxie/beego/logs"
 )
 
+// 本文件只有数据面：监听、转发、会话回收。
+// 「这个协议能不能由 nps 提供、开哪些端口、冲突了怎么说」在 capability.go，
+// 启用与恢复的判据在 service_store.go 的 evaluate()。
+
 const (
 	// relayIdleTimeout 是 UDP 会话的静默回收时间。VPN 协商期间会有几秒空档，
 	// 定太短会把正在协商的会话当成失效，太长则会话表只增不减。
 	relayIdleTimeout = 120 * time.Second
-	// relayBackendOffset 是目标端口的默认偏移：nps 占公网 443，accel-pppd 就别再抢 443。
-	relayBackendOffset = 10000
 )
 
 // relayMaxTCPConns 是同时在转的 TCP 连接上限（所有入口合计）。公网端口被扫是常态，
@@ -42,40 +43,8 @@ var relayMaxTCPConns int64 = 2048
 // 客户端半关到守护进程回完最后一段通常只要几十毫秒，留宽一点给慢链路。
 const relayDrainTimeout = 30 * time.Second
 
-// DefaultTarget 给出某个公网端口的默认转发目标。
-// 让守护进程用 10500/11701 这类端口，nps 才能占住公网的标准端口。
-func DefaultTarget(port int) string {
-	return "127.0.0.1:" + strconv.Itoa(port+relayBackendOffset)
-}
-
-// RelayPort 是一条监听规则。Target 为空时用 DefaultTarget(Port)。
-type RelayPort struct {
-	Proto  string `json:"proto"`
-	Port   int    `json:"port"`
-	Target string `json:"target"`
-}
-
-// 服务端 VPN 的两种拓扑。这个区分是必须的，因为它们的失效原因完全不同：
-//   - 中继：nps 占公网端口，转给另一台机器上的守护进程。好处是守护进程可以藏在
-//     NAT 后面；代价是守护进程看到的对端一律是 127.0.0.1，而且 GRE / ESP 转不了。
-//   - 直连：守护进程与 nps 在同一台有公网 IP 的服务器上，自己绑公网端口。没有中间层，
-//     客户端 IP 保留，六个协议全都能跑。这是单机部署该用的方式。
-const (
-	// ModeRelay 由 nps 转发到守护进程
-	ModeRelay = "relay"
-	// ModeDirect 守护进程自己占用公网端口，nps 不参与数据面
-	ModeDirect = "direct"
-)
-
-// NormalizeMode 把空值和老配置当成中继，其余非法值也回落到中继
-func NormalizeMode(mode string) string {
-	if strings.ToLower(strings.TrimSpace(mode)) == ModeDirect {
-		return ModeDirect
-	}
-	return ModeRelay
-}
-
-// RelayService 是一套已启用的服务端 VPN 入口，落盘到 conf/vpn_services.json
+// RelayService 是一套已启用的服务端 VPN 入口，落盘到 conf/vpn_services.json。
+// 它的形状由 evaluate() 规范化后再落盘：直连模式下 Target 会被清空。
 type RelayService struct {
 	Protocol string      `json:"protocol"`
 	Enabled  bool        `json:"enabled"`
@@ -254,43 +223,6 @@ func (m *relayManager) closeAll(ls []*relayListener) {
 	for _, l := range ls {
 		l.close()
 	}
-}
-
-// listenFailHint 把「端口绑不上」翻译成能照做的一句话。
-//
-// 500/4500（IKE）与 1723（PPTP 控制连接）是协议写死的端口，客户端只会连这几个号，
-// 说「改成别的端口再试」会把人带偏：改了之后客户端根本连不到。这类端口撞车的真实
-// 原因通常是本机已经有 IKE 服务在跑（Linux 的 strongSwan charon、Windows 的 IKEEXT），
-// 而正确做法是让守护进程自己绑这些端口，nps 不要再抢。
-func listenFailHint(protocol, proto string, port int, err error) error {
-	fixed := ""
-	switch {
-	case proto == "udp" && (port == 500 || port == 4500):
-		fixed = "500/4500 是 IKE 的固定端口，客户端只连这两个号，改成别的端口没有用。" +
-			"本机多半已经在跑 IKE 服务（Linux 的 strongSwan charon、Windows 自带的 IKEEXT），" +
-			"正确做法是让 strongSwan 自己绑 500/4500，nps 只负责放行这两个端口，不要开这个入口"
-	case proto == "tcp" && port == 1723:
-		fixed = "1723 是 PPTP 的控制端口，客户端只认它，改成别的端口没有用。" +
-			"请让 accel-pppd 自己监听公网 1723，nps 不要开这个入口"
-	}
-	if fixed != "" {
-		return fmt.Errorf("%s 的 %s/%d 监听失败（%v）。%s。查占用：%s",
-			protocol, proto, port, err, fixed, portCheckHint(proto, port))
-	}
-	return fmt.Errorf("%s 的 %s/%d 监听失败（%v）：这个端口可能已被其它程序占用，改成别的端口再试。查占用：%s",
-		protocol, proto, port, err, portCheckHint(proto, port))
-}
-
-// portCheckHint 给出当前系统上查「谁占着这个端口」的命令
-func portCheckHint(proto string, port int) string {
-	if runtime.GOOS == "windows" {
-		return fmt.Sprintf("netstat -ano -p %s | findstr :%d，再按 PID 查是哪个进程", proto, port)
-	}
-	flag := "lnt"
-	if proto == "udp" {
-		flag = "lnu"
-	}
-	return fmt.Sprintf("ss -%sp | grep :%d", flag, port)
 }
 
 func (m *relayManager) serveTCP(protocol string, l *relayListener) {
@@ -495,78 +427,4 @@ func (m *relayManager) serveUDP(protocol string, l *relayListener) {
 		delete(sessions, k)
 	}
 	sessMu.Unlock()
-}
-
-// RelayPorts 把协议表里的端口转成监听规则，供页面与「启用」按钮复用
-func RelayPorts(p Protocol) []RelayPort {
-	out := make([]RelayPort, 0, len(p.Ports))
-	for _, port := range p.Ports {
-		if port.Port == 0 {
-			// GRE / ESP 没有端口，用户态转不了，直接不生成规则
-			continue
-		}
-		out = append(out, RelayPort{
-			Proto:  port.Proto,
-			Port:   port.Port,
-			Target: DefaultTarget(port.Port),
-		})
-	}
-	return out
-}
-
-// DirectPorts 是直连模式下要记录的端口：只有端口号，不带转发目标。
-// 页面上要靠它显示「守护进程该占哪几个端口」，也靠它做端口冲突检查。
-func DirectPorts(p Protocol) []RelayPort {
-	out := make([]RelayPort, 0, len(p.Ports))
-	for _, port := range p.Ports {
-		if port.Port == 0 {
-			// GRE / ESP 没有端口，但它们照样要在防火墙里放行，另行在提示里说明
-			continue
-		}
-		out = append(out, RelayPort{Proto: port.Proto, Port: port.Port})
-	}
-	return out
-}
-
-// CanRelay 判断某协议能否由 nps 在服务端中继。能中继的条件很窄：
-// 数据面必须是单一 TCP/UDP 流，且守护进程能听在任意端口上。
-//
-// 逐条排掉的原因（写在这里，免得以后又被“加个开关”骗一次）：
-//   - PPTP：数据面是 GRE（IP 协议 47），net.Listen 收不到；
-//   - IPsec / IKEv2 / L2TP：客户端固定连 UDP 500/4500，中继会把源地址改成 127.0.0.1，
-//     而且 500 与 4500 各自是一条独立的中继 socket，charon 看到的是两个不同对端，
-//     表现成「协商进行到一半就断」，客户端只说“VPN 隧道失败”；
-//   - SOCKS5：那是 npc 侧提供的隧道 mode，服务端没有对应监听。
-//
-// 剩下的 SSTP 是单个 TCP 流，TLS 在守护进程上终结，端口对客户端可见、可改，才能中继。
-func CanRelay(p Protocol) bool { return relayBlockReason(p) == "" }
-
-// relayBlockReason 说明某协议为什么不能中继。页面上必须给出具体原因，
-// 只说「不支持」的话，用户会以为是 bug，反复点启用。
-func relayBlockReason(p Protocol) string {
-	switch p.Name {
-	case "sstp":
-		return ""
-	case "pptp":
-		return p.Title + " 的数据面是 GRE（IP 协议 47，没有端口），nps 用 net.Listen 收不到这些报文。请让 accel-pppd 直接监听公网 1723 并放行协议 47"
-	case "ipsec", "ikev2", "l2tp":
-		return p.Title + " 的客户端固定连 UDP 500/4500。中继会把源地址改成本机，500 与 4500 还是两条独立的中继 socket，守护进程会当成两个不同对端，协商到一半就断。请让 strongSwan 直接监听公网 500/4500，不要开中继"
-	case "socks5":
-		return "SOCKS5 是隧道的 mode，出口由 npc 侧提供，服务端没有可中继的监听"
-	}
-	return p.Title + " 的数据面无法用 TCP/UDP 中继"
-}
-
-// CanDirect 判断某协议能否由守护进程自己占用公网端口。
-//
-// 这和 CanRelay 几乎互补：GRE / ESP 没有端口，只能直连；而 SOCKS5 根本没有
-// 服务端监听，两条路都不通。直连不需要「边界机」——nps 和守护进程跑在同一台
-// 有公网 IP 的服务器上时，这台机器自己就是边界机。
-func CanDirect(p Protocol) bool { return directBlockReason(p) == "" }
-
-func directBlockReason(p Protocol) string {
-	if p.Name == "socks5" {
-		return "SOCKS5 由 npc 侧提供出口，服务端没有可监听的端口。请在「新建隧道」里用 mode=socks5 建一条"
-	}
-	return ""
 }
