@@ -103,7 +103,6 @@ type vpnServiceRow struct {
 	Running   bool
 	ProbeOK   bool
 	ProbeCode string
-	ProbeText string
 	ProbeAddr string
 	Conns     int64
 	RxBytes   int64
@@ -434,40 +433,44 @@ func (s *VpnController) serviceRow(svc vpn.RelayService, running bool) vpnServic
 	row.HasMode = row.CanRelay && row.CanDirect
 	// 只探测已启用的入口：没启用的协议没必要每次渲染都去拨号
 	if svc.Enabled {
-		applyProbe(&row, vpn.ProbeEntry(svc))
+		applyProbe(&row, vpn.ProbeEntry(p, svc))
 	}
 	return row
 }
 
 // applyProbe 把多端口探测的结果压成一行展示。
 // 只要有一条不通就算不通——IKEv2 只开了 500 没开 4500 时，客户端同样是连不上。
+// 结论文字由页面按 ProbeCode 取词条渲染（英文界面不能冒出中文），这里只给地址。
 func applyProbe(row *vpnServiceRow, probes []vpn.ProbeResult) {
 	if len(probes) == 0 {
 		return
 	}
 	ok := true
 	code := ""
-	details := make([]string, 0, len(probes))
 	addrs := make([]string, 0, len(probes))
 	for _, p := range probes {
 		addrs = append(addrs, p.Target)
 		if !p.OK {
 			ok = false
-			if code == "" {
+			// 端口对不上比「拒绝连接」更具体，优先展示它
+			if code == "" || p.Code == vpn.ProbePortMismatch {
 				code = p.Code
 			}
+			continue
 		}
-		if p.Detail != "" {
-			details = append(details, p.Detail)
+		if p.Code != vpn.ProbeOK && code == "" {
+			// UDP 判为「已绑定」时保留它自己的码：这句话必须带上
+			// 「看不出是哪个进程」的限定，压成通用 ok 会让 500 上系统自带的
+			// IKE 服务看起来像是我们的守护进程
+			code = p.Code
 		}
 	}
 	row.ProbeOK = ok
-	row.ProbeCode = code
-	if ok {
-		row.ProbeCode = vpn.ProbeOK
+	if code == "" {
+		code = vpn.ProbeOK
 	}
+	row.ProbeCode = code
 	row.ProbeAddr = strings.Join(addrs, ", ")
-	row.ProbeText = strings.Join(details, " / ")
 }
 
 // Clients 是在线客户端页。表格由页面里的 JS 定时拉 /vpn/sessions 填充，

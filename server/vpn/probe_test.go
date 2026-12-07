@@ -38,24 +38,135 @@ func TestProbeBackendTCP(t *testing.T) {
 	}
 }
 
-// UDP 探不出来时必须如实说，不能编一个「OK」
-func TestProbeBackendUDPIsHonest(t *testing.T) {
-	got := ProbeBackend("udp", "127.0.0.1:500")
-	if got.OK || got.Code != ProbeNoUDP {
-		t.Fatalf("udp should not claim reachable: %+v", got)
+// resetUDPBindingCache 清掉 Windows 上的 netstat 缓存。
+// 用例之间会反复 bind/close 端口，缓存留着会读到上一次的表。
+func resetUDPBindingCache() {
+	udpTableMu.Lock()
+	udpTablePorts = nil
+	udpTableAt = time.Time{}
+	udpTableMu.Unlock()
+}
+
+// UDP 不能慌报 OK，但也不能一句「探不出来」把 IKEv2 / L2TP 的排查堵死。
+// 本机端口有一个确定答案：有没有进程绑定它。
+func TestProbeBackendUDPBinding(t *testing.T) {
+	resetUDPBindingCache()
+	defer resetUDPBindingCache()
+
+	// 绑一个真实 UDP 端口，探测必须说「有进程绑定」
+	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("listen udp: %v", err)
 	}
-	if !strings.Contains(got.Detail, "500") {
-		t.Errorf("udp probe should tell the user which port to check: %q", got.Detail)
+	addr := c.LocalAddr().String()
+	defer c.Close()
+
+	bound := ProbeBackend("udp", addr)
+	if _, known := udpBoundLocal(0); !known {
+		// 这个平台连枚举都做不到（既没有 /proc 也没有 netstat），
+		// 那就要保证不编结论：码必须落在三种已知取值里，且带一句能照做的话。
+		for _, got := range []ProbeResult{bound} {
+			switch got.Code {
+			case ProbeUDPBound, ProbeUDPFree, ProbeNoUDP:
+			default:
+				t.Fatalf("unexpected udp code: %+v", got)
+			}
+			if got.Detail == "" {
+				t.Errorf("udp probe must explain itself: %+v", got)
+			}
+		}
+		t.Skip("platform cannot enumerate udp binds")
 	}
-	if !strings.Contains(got.Detail, "确认") {
-		t.Errorf("udp probe should point at a manual check: %q", got.Detail)
+	if bound.Code != ProbeUDPBound || !bound.OK {
+		t.Fatalf("bound udp port should be detected: %+v", bound)
+	}
+
+	// 关掉之后再探，结论必须翻转
+	free := "127.0.0.1:" + strconv.Itoa(freePort(t, "udp"))
+	resetUDPBindingCache()
+	after := ProbeBackend("udp", free)
+	if after.OK || after.Code != ProbeUDPFree {
+		t.Fatalf("free udp port should be reported free: %+v", after)
+	}
+}
+
+// /proc/net/udp 的解析：认端口，不认 IP 与大小写
+func TestProcNetUDPHasPort(t *testing.T) {
+	body := "   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n" +
+		"    0: 00000000:0035 00000000:0000 07 00000000:00000000 00:00000000 00000000   102        0 12345 2 0000000000000000 0\n" +
+		"    1: 0100007F:01F4 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 12346 2 0000000000000000 0\n"
+	if !procNetUDPHasPort(body, 53) {
+		t.Error("port 53 (0035) should be found")
+	}
+	if !procNetUDPHasPort(body, 500) {
+		t.Error("port 500 (01F4) should be found on 127.0.0.1")
+	}
+	if procNetUDPHasPort(body, 4500) {
+		t.Error("port 4500 should not be found")
+	}
+}
+
+// netstat 的解析：协议名固定是 UDP，地址可能是 0.0.0.0:500 或 [::]:500
+func TestParseNetstatUDPPorts(t *testing.T) {
+	body := "Active Connections\r\n" +
+		"\r\n" +
+		"  Proto  Local Address          Foreign Address        State           PID\r\n" +
+		"  UDP    0.0.0.0:53             *:*                                    4308\r\n" +
+		"  UDP    0.0.0.0:500            *:*                                    4300\r\n" +
+		"  UDP    [::]:4500              *:*                                    4300\r\n" +
+		"  TCP    0.0.0.0:22             0.0.0.0:0              LISTENING       1180\r\n"
+	got := parseNetstatUDPPorts(body)
+	for _, want := range []int{53, 500, 4500} {
+		if !got[want] {
+			t.Errorf("port %d should be parsed out of netstat", want)
+		}
+	}
+	if got[22] {
+		t.Error("tcp rows must not be counted as udp binds")
+	}
+	if len(got) != 3 {
+		t.Errorf("want 3 udp ports, got %d: %v", len(got), got)
+	}
+}
+
+// IKEv2 只有 UDP 端口：入口改成别的端口而守护进程仍停在 500 时，
+// 结论必须是「端口对不上」，不能是「守护进程没启动」。
+func TestProbeDirectUDPDetectsPortMismatch(t *testing.T) {
+	if _, known := udpBoundLocal(0); !known {
+		t.Skip("udp bind enumeration is not available on this platform")
+	}
+	bound, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("listen udp: %v", err)
+	}
+	defer bound.Close()
+	defaultPort := bound.LocalAddr().(*net.UDPAddr).Port
+
+	entryPort := freePort(t, "udp")
+	resetUDPBindingCache()
+	defer resetUDPBindingCache()
+
+	proto := Protocol{Name: "ikev2", Ports: []Port{{Proto: "udp", Port: defaultPort}}}
+	got := ProbeEntry(proto, RelayService{
+		Protocol: "ikev2",
+		Mode:     ModeDirect,
+		Ports:    []RelayPort{{Proto: "udp", Port: entryPort}},
+	})
+	if len(got) != 1 {
+		t.Fatalf("want 1 probe, got %d", len(got))
+	}
+	if got[0].Code != ProbePortMismatch {
+		t.Fatalf("want portmismatch, got %+v", got[0])
+	}
+	if want := "127.0.0.1:" + strconv.Itoa(defaultPort); got[0].Target != want {
+		t.Errorf("mismatch probe should point at the real port %q, got %q", want, got[0].Target)
 	}
 }
 
 // 直连时探测的地址是本机回环上的端口，而不是中继的转发目标
 func TestProbeEntryDirectUsesLoopback(t *testing.T) {
 	port := freePort(t, "tcp")
-	got := ProbeEntry(RelayService{
+	got := ProbeEntry(mustLookup(t, "sstp"), RelayService{
 		Protocol: "sstp",
 		Mode:     ModeDirect,
 		Ports:    []RelayPort{{Proto: "tcp", Port: port, Target: "10.0.0.1:443"}},
@@ -66,6 +177,94 @@ func TestProbeEntryDirectUsesLoopback(t *testing.T) {
 	// 老配置里残留的 target 在直连模式下必须被忽略
 	if want := "127.0.0.1:" + strconv.Itoa(port); got[0].Target != want {
 		t.Errorf("direct probe target = %q want %q", got[0].Target, want)
+	}
+}
+
+// 守护进程把 bind 写成具体网卡地址（而不是 0.0.0.0）时，只探 127.0.0.1
+// 会误报成「连接被拒绝」。直连探测必须把本机每个地址都试一遍。
+func TestProbeEntryDirectFindsBoundAddr(t *testing.T) {
+	var bound string
+	for _, host := range localProbeAddrs() {
+		if host == "127.0.0.1" {
+			continue
+		}
+		l, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+		if err != nil {
+			continue
+		}
+		bound = l.Addr().String()
+		defer l.Close()
+		break
+	}
+	if bound == "" {
+		t.Skip("no non-loopback IPv4 address to bind")
+	}
+	_, portText, _ := net.SplitHostPort(bound)
+	port, _ := strconv.Atoi(portText)
+
+	got := ProbeEntry(mustLookup(t, "sstp"), RelayService{
+		Protocol: "sstp",
+		Mode:     ModeDirect,
+		Ports:    []RelayPort{{Proto: "tcp", Port: port}},
+	})
+	if len(got) != 1 || !got[0].OK {
+		t.Fatalf("probe should find the daemon bound on %s: %+v", bound, got)
+	}
+}
+
+// 用户把入口从 443 改成 1443、守护进程却还停在 443 时，必须报「端口对不上」，
+// 而不是「守护进程没启动」——后者会把人引向完全错误的方向。
+func TestProbeDirectDetectsPortMismatch(t *testing.T) {
+	defaultPort := freePort(t, "tcp")
+	l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(defaultPort))
+	if err != nil {
+		t.Fatalf("listen default port: %v", err)
+	}
+	defer l.Close()
+
+	entryPort := freePort(t, "tcp")
+	proto := Protocol{Name: "sstp", Ports: []Port{{Proto: "tcp", Port: defaultPort}}}
+	got := ProbeEntry(proto, RelayService{
+		Protocol: "sstp",
+		Mode:     ModeDirect,
+		Ports:    []RelayPort{{Proto: "tcp", Port: entryPort}},
+	})
+	if len(got) != 1 {
+		t.Fatalf("want 1 probe, got %d", len(got))
+	}
+	if got[0].OK || got[0].Code != ProbePortMismatch {
+		t.Fatalf("want portmismatch, got %+v", got[0])
+	}
+	if want := "127.0.0.1:" + strconv.Itoa(defaultPort); got[0].Target != want {
+		t.Errorf("mismatch probe should point at the real port %q, got %q", want, got[0].Target)
+	}
+}
+
+// 默认端口上听的可能是 nps 自己的域名代理（https_proxy_port=443）。
+// 那不是守护进程，不能据此说「端口对不上」。
+func TestProbeDirectIgnoresNpsOwnPort(t *testing.T) {
+	ownPort := freePort(t, "tcp")
+	l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(ownPort))
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer l.Close()
+
+	old := beego.AppConfig.String("https_proxy_port")
+	if err := beego.AppConfig.Set("https_proxy_port", strconv.Itoa(ownPort)); err != nil {
+		t.Fatalf("set config: %v", err)
+	}
+	defer func() { _ = beego.AppConfig.Set("https_proxy_port", old) }()
+
+	entryPort := freePort(t, "tcp")
+	proto := Protocol{Name: "sstp", Ports: []Port{{Proto: "tcp", Port: ownPort}}}
+	got := ProbeEntry(proto, RelayService{
+		Protocol: "sstp",
+		Mode:     ModeDirect,
+		Ports:    []RelayPort{{Proto: "tcp", Port: entryPort}},
+	})
+	if len(got) != 1 || got[0].Code == ProbePortMismatch {
+		t.Fatalf("nps's own port must not be reported as the daemon: %+v", got)
 	}
 }
 

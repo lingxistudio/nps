@@ -1556,8 +1556,16 @@
 		<en-US>: connection timed out, the target is unreachable or packets are dropped by a firewall.</en-US>
 	</lang>
 	<lang id="info-vpnprobeudp">
-		<zh-CN>：UDP 没有握手，nps 探不出来，请到那台机器上用提示里的 ss 命令确认。</zh-CN>
-		<en-US>: UDP has no handshake, so nps cannot probe it. Run the ss command shown above on that host to confirm.</en-US>
+		<zh-CN>：UDP 没有握手，nps 探不出结论。请到那台机器上用提示里的命令确认。</zh-CN>
+		<en-US>: UDP has no handshake, so nps cannot tell. Run the command shown above on that host to confirm.</en-US>
+	</lang>
+	<lang id="info-vpnprobeudpbound">
+		<zh-CN>：有进程绑定了这个 UDP 端口。注意探测只能看出「有人绑着」，看不出是哪个进程——500 / 4500 上可能是系统自带的 IKE 服务。</zh-CN>
+		<en-US>: a process has this UDP port bound. The probe cannot tell which one, so on 500 / 4500 it may be the system's own IKE service rather than the VPN daemon.</en-US>
+	</lang>
+	<lang id="info-vpnprobeudpfree">
+		<zh-CN>：没有任何进程绑定这个 UDP 端口，守护进程没启动，或绑在了别的端口。</zh-CN>
+		<en-US>: nothing has this UDP port bound. The daemon is not running, or it bound another port.</en-US>
 	</lang>
 	<lang id="info-vpnprobebad">
 		<zh-CN>：没填地址，无法探测。</zh-CN>
@@ -1566,6 +1574,10 @@
 	<lang id="info-vpnprobeerror">
 		<zh-CN>：探测失败，详情见上面的原始报错。</zh-CN>
 		<en-US>: probe failed, see the raw error above.</en-US>
+	</lang>
+	<lang id="info-vpnprobeportmismatch">
+		<zh-CN>：该协议的另一个端口上有进程绑定，但入口写的是另一个端口号。请确认守护进程实际监听的是哪个端口：把它的 bind 改成这里填的端口，或把这里改回默认端口。</zh-CN>
+		<en-US>: something has another port of this protocol bound, but this entry uses a different number. Check which port the daemon actually listens on, then either change its bind to the port above or set the port above back.</en-US>
 	</lang>
 	<lang id="info-vpnserviceedge">
 		<zh-CN>数据面是 GRE / 原生 ESP，没有端口，用户态转发不了；请把 accel-pppd 或 strongSwan 直接装在公网边界机上。</zh-CN>

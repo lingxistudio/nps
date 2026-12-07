@@ -1042,6 +1042,47 @@ Windows IKEEXT 的占用只在真实 nps 上观察到了 bind 失败的原始错
 未验证：真实 accel-pppd / strongSwan 在本机直连监听（本机没有 Linux 边界机，只验证了「nps 不占端口」
 与「探测如实报 refused」两端）；Windows SSTP 客户端对着直连模式的实际拨号。
 
+## 0.37.1 UDP 后端探测：IKEv2 / L2TP 不再是一句「探不出来」
+
+**现象**：服务端 VPN 页面对 IKEv2 只显示「UDP 没有握手，nps 探不出来，请到那台机器上用 ss 确认」。
+IKEv2 / L2TP 的端口全是 UDP，于是这两个协议永远得不到任何结论，客户端报「VPN 隧道失败」时
+后台帮不上任何忙——这正是 0.37.0 刚加探测功能要解决的问题，却在纯 UDP 协议上失效。
+
+**根因**：0.37.0 把 UDP 一律当成「没有握手所以无法判断」。这是把「客户端拨号能不能通」
+和「本机有没有进程绑这个端口」混成了一件事：前者确实要靠报文往返，后者有确定的系统答案。
+
+**改法**：
+- `server/vpn/probe.go`：新增两条能给出确定结论的枚举路径。
+  Linux 读 `/proc/net/udp` 与 `/proc/net/udp6`（里面直接列着所有绑定），Windows 解析
+  `netstat -ano -p udp`（Go 标准库没有等价的枚举接口，整表按 2 秒缓存，避免页面一次渲染
+  为每个端口起一个进程）。两条都走不通时才退回 ICMP：发一个 0x00 字节，只有真的收到
+  「端口不可达」才敢说没人听，其余情况仍如实回答「不确定」。
+- 新增结论码 `udpbound` / `udpfree`，与 `udp`（不确定）区分开；`ProbeBackend` 先判断
+  目标是否本机，只有本机才能用枚举法给出确定答案。
+- `probeDirect` 对 UDP 也做端口对比：入口改成别的端口而守护进程仍停在默认端口时，
+  报 `portmismatch` 并指出真正有进程绑定的那个端口。
+- `web/controllers/vpn.go`：`applyProbe` 修掉「全通就压成通用 `ok`」——UDP 的 `udpbound`
+  被吃掉后，页面上只剩「有进程在监听」，500 端口被系统自带的 IKE 服务占着也会显得像是
+  我们的守护进程。现在保留它自己的码，词条里写明「看不出是哪个进程」。
+- `languages.xml`：新增 `info-vpnprobeudpbound` / `info-vpnprobeudpfree`；
+  `info-vpnprobeportmismatch` 与 `info-vpnprobeudp` 的措辞改成不越界断言。
+- `probeDirect` / `localProbeAddrs`：直连探测逐个本机地址试（accel-pppd 的 `bind` 常写成
+  具体网卡地址，只探 `127.0.0.1` 会把「正在监听」误报成「连接被拒绝」）。
+
+**验证**：Windows 开发机上先跑一次性程序确认枚举可用——绑定的端口 `udpbound`、释放的端口
+`udpfree`、`500`/`4500` 判为 `udpbound`（与 `netstat` 一致，本机由 IKEEXT 占用）。
+真实 `nps.exe`（`web_port=18191`）用 `.codels/e2e/udpprobe.ps1` 跑 11 项断言全过：
+IKEv2 直连启用 500 后页面结论为 `udpbound`（不再是「探不出结论」）、探测地址显示
+`127.0.0.1:500`、入口改成随机端口后报 `portmismatch`。
+单测新增 `TestProbeBackendUDPBinding`、`TestParseNetstatUDPPorts`、
+`TestProbeDirectUDPDetectsPortMismatch`，`TestProcNetUDPHasPort` 改为校验端口集合。
+`go build` / `go vet` / `gofmt -l` / `go test -count=1`（14 个包）全部通过。
+
+未验证：Linux 的 `/proc/net/udp*` 读取路径只在 Windows 上跑过纯字符串解析用例（`/proc` 内容
+是真实格式样本），没有在真实 Linux 上跑——本机没有可用的 Linux 环境（WSL 里没有 go）。
+ICMP 回退的「收到端口不可达」分支在本机也拿不到（Windows 上 Go 不报 `WSAECONNRESET`），
+两个平台的枚举路径都不可用时才会走到那里。
+
 
 
 
