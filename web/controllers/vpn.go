@@ -7,6 +7,7 @@ package controllers
 // nps 不主动去连 accel-ppp / strongSwan。
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -112,9 +113,15 @@ type vpnServiceRow struct {
 	ProbeCmd string
 	// DaemonKey 是该协议守护进程的提示词条，探测不通时告诉用户该装/该起哪个服务
 	DaemonKey string
-	Conns     int64
-	RxBytes   int64
-	TxBytes   int64
+	// Env 是本机守护进程环境快照：装没装、能不能一键部署、服务是不是在跑
+	Env vpn.HostEnv
+	// EnvKey 是本机不满足一键部署条件时的原因词条（非 Linux / 非 root / 没有 systemd）
+	EnvKey string
+	// Deploy 是最近一次一键部署的进度，没有跑过时为 nil
+	Deploy  *vpn.DeployTask
+	Conns   int64
+	RxBytes int64
+	TxBytes int64
 }
 
 // serviceEntry 把一行和它的原始配置绑在一起。
@@ -286,6 +293,168 @@ func (s *VpnController) ServiceRemove() {
 		return
 	}
 	s.Redirect(s.vpnBase()+"/vpn/services?saved=1", 302)
+}
+
+// ServiceDeploy 一键装好并启动后端守护进程，然后把入口记为已启用（直连）。
+//
+// 为什么要有这个按钮：部署计划给的那三段安装命令仍然要用户自己贴进终端，
+// 实测最常见的结局是 apt 报 Unable to locate package 之后就停在那里，
+// 后台一直显示「连接被拒绝」——因为确实没有进程在监听。装包与编译要几分钟，
+// 所以这里只起后台任务，进度由 ServiceDeployStatus 轮询。
+func (s *VpnController) ServiceDeploy() {
+	if !s.vpnGuard("services") {
+		return
+	}
+	if s.Ctx.Request.Method != http.MethodPost {
+		s.Redirect(s.vpnBase()+"/vpn/services", 302)
+		return
+	}
+	protocol := strings.ToLower(strings.TrimSpace(s.GetString("protocol")))
+	p, ok := vpn.Lookup(protocol)
+	if !ok {
+		s.renderServices("unsupported vpn protocol: "+protocol, false)
+		return
+	}
+	// 一键部署只装本机守护进程。中继模式要求守护进程绑在「端口+10000」上，
+	// 那台机器多半不在这台主机上，装在本机没有意义。
+	if vpn.NormalizeMode(s.GetString("mode")) != vpn.ModeDirect {
+		s.renderServices("one-click deploy installs the daemon on this host only, switch the topology to direct", false)
+		return
+	}
+	if env := vpn.InspectBackend(protocol); env.Block != "" {
+		// 前置条件不满足时那一行已经写了原因，不必再补一条
+		s.renderServices("", false)
+		return
+	}
+	files, err := s.deployConf(protocol)
+	if err != nil {
+		s.renderServices(err.Error(), false)
+		return
+	}
+	if _, err := vpn.StartDeploy(protocol, files); err != nil {
+		var blocked *vpn.EnvBlockedError
+		if errors.As(err, &blocked) {
+			s.renderServices("", false)
+			return
+		}
+		s.renderServices(err.Error(), false)
+		return
+	}
+	// 用户点的是「启用」，入口状态先落下来；守护进程还没起来时探测会如实显示
+	// 端口以这一行已配置的为准：SSTP 的默认 443 往往被域名代理占着，
+	// 用默认值保存会出现「配置写在 1443、页面显示 443」的错位
+	ports := vpn.DirectPorts(p)
+	if svc, ok := vpn.GetServices().Get(protocol); ok && len(svc.Ports) > 0 {
+		ports = svc.Ports
+	}
+	if err := vpn.GetServices().Save(protocol, ports, true, vpn.ModeDirect); err != nil {
+		s.renderServices(err.Error(), false)
+		return
+	}
+	s.renderServices("", false)
+}
+
+// ServiceDeployStatus 返回某协议最近一次部署的进度，页面轮询它刷新步骤状态
+func (s *VpnController) ServiceDeployStatus() {
+	if !s.vpnGuard("services") {
+		return
+	}
+	protocol := strings.ToLower(strings.TrimSpace(s.GetString("protocol")))
+	task, ok := vpn.LastDeploy(protocol)
+	if !ok {
+		s.Data["json"] = map[string]interface{}{"found": false}
+		s.ServeJSON()
+		return
+	}
+	s.Data["json"] = task
+	s.ServeJSON()
+}
+
+// deployConf 生成要写到守护进程的配置文件内容。
+// 账号取自「账号管理」里对该协议有效的那些：部署一个连不上任何账号的服务没有意义。
+func (s *VpnController) deployConf(protocol string) ([]vpn.ConfigFile, error) {
+	users := s.deployUsers(protocol)
+	if len(users) == 0 {
+		return nil, errors.New("先到「账号管理」添加一个该协议的账号，配置里要有账号才能拨号")
+	}
+	plan, err := vpn.BuildPlan(vpn.Request{
+		Protocol:       protocol,
+		Mode:           vpn.ModeDirect,
+		PublicHost:     s.deployPublicHost(),
+		Pool:           vpn.DefaultPool,
+		DNS:            vpn.DefaultDNS,
+		Users:          users,
+		ListenPort:     s.deployPort(protocol),
+		ExtraProtocols: s.deployExtraProtocols(protocol),
+		ReportURL:      s.defaultReportURL(),
+		ReportKey:      beego.AppConfig.String("api_key"),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]vpn.ConfigFile, 0, len(plan.Files))
+	for _, f := range plan.Files {
+		// 只落守护进程要读的那几个：主配置、账号表、会话上报脚本
+		if f.Path == vpn.AccelConfPath || f.Path == vpn.AccelSecretsPath ||
+			strings.HasPrefix(f.Path, "/usr/local/bin/nps-vpn-") {
+			out = append(out, f)
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New(protocol + " 没有可一键部署的后端配置文件")
+	}
+	return out, nil
+}
+
+// deployExtraProtocols 找出同机其它已启用的 accel 协议（pptp / l2tp / sstp）。
+// accel-pppd 只有一份配置，部署一个协议时若不带其它协议，会把它们的段冲掉。
+func (s *VpnController) deployExtraProtocols(current string) []string {
+	var out []string
+	for _, svc := range vpn.GetServices().List() {
+		if !svc.Enabled || svc.Protocol == current {
+			continue
+		}
+		if vpn.NormalizeMode(svc.Mode) != vpn.ModeDirect {
+			continue
+		}
+		if p, ok := vpn.Lookup(svc.Protocol); ok && p.Backend == "accel-pppd" {
+			out = append(out, svc.Protocol)
+		}
+	}
+	return out
+}
+
+// deployPort 取这一行已配置的端口；没有配置时返回 0，由协议默认端口兜底
+func (s *VpnController) deployPort(protocol string) int {
+	if svc, ok := vpn.GetServices().Get(protocol); ok && len(svc.Ports) > 0 && svc.Ports[0].Port > 0 {
+		return svc.Ports[0].Port
+	}
+	return 0
+}
+
+// deployUsers 取对该协议有效的账号（Protocol 为空表示通用）
+func (s *VpnController) deployUsers(protocol string) []vpn.User {
+	var out []vpn.User
+	for _, a := range vpn.GetStore().List() {
+		if a.Disabled {
+			continue
+		}
+		if a.Protocol != "" && a.Protocol != protocol {
+			continue
+		}
+		out = append(out, vpn.User{Name: a.Name, Password: a.Password})
+	}
+	return out
+}
+
+// deployPublicHost 从当前访问地址取主机名，作为配置里的 public_host。
+// 留空会让 BuildPlan 回落成 vpn.example.com 占位值，证书与客户端提示都会跟着错。
+func (s *VpnController) deployPublicHost() string {
+	host := strings.TrimSpace(s.Ctx.Request.Host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return h
+	}
+	return host
 }
 
 // parseRelayPorts 读「公网端口 + 转发目标」两列输入（每个端口一行，同名多值）。
@@ -475,6 +644,7 @@ func (s *VpnController) serviceRow(svc vpn.RelayService, running bool) vpnServic
 		Enabled:   svc.Enabled,
 		Running:   running,
 		DaemonKey: daemonKeyFor(svc.Protocol),
+		Env:       vpn.InspectBackend(svc.Protocol),
 		Conns:     conns,
 		RxBytes:   rx,
 		TxBytes:   tx,
@@ -482,6 +652,12 @@ func (s *VpnController) serviceRow(svc vpn.RelayService, running bool) vpnServic
 	// 有表单就给拓扑下拉：只有 SSTP 两条路都通，其余协议要么只能直连
 	// （GRE / 固定端口走不了中继），要么根本没有服务端监听。把两个选项都摆出来、
 	// 再就地说明另一条为什么走不通，比直接藏掉那个选项更让人明白。
+	if row.Env.Block != "" {
+		row.EnvKey = "info-vpnenv" + row.Env.Block
+	}
+	if task, ok := vpn.LastDeploy(svc.Protocol); ok {
+		row.Deploy = &task
+	}
 	row.HasMode = row.CanRelay || row.CanDirect
 	if row.HasMode && !row.CanRelay {
 		row.RelayWarnKey = row.BlockKey

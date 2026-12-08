@@ -1236,11 +1236,95 @@ IKEv2（EAP）仍拨不通。以下事实全部拿一手材料核过，不是凭
 边界机）；RHEL 系的 strongSwan 包拆分没查（只核了 Debian 的 control），步骤里用
 `pki --version` 自检兜底。
 
+## 0.39.0 服务端 VPN 一键部署（免手工装环境）
 
+**问题**：0.38.1 的安装步骤已经从错误的 `apt install accel-ppp` 改成「查源 / 编译 /
+装 systemd 单元」三段命令，但仍然要用户自己贴进终端。实际反馈是 apt 报
+`Unable to locate package` 之后就停在那里，后台一直显示
+`127.0.0.1:1443 连接被拒绝` —— 因为服务器上确实没有进程在监听。
 
+**新增**：
 
+- `server/vpn/env.go`：`InspectBackend(protocol)` 给出本机现状 —— 后端名、二进制
+  路径、配置路径、systemd 单元名、是否已安装、是否 active，以及「能不能一键部署」
+  的机器码原因（`os` / `root` / `nosystemd` / `nobackend`）。判定顺序是先平台与
+  权限、再看装没装：反过来先报「未安装」，用户会去装一遍才发现根本没有 root。
+- `server/vpn/deploy.go`：把同样的命令交给 nps 自己跑。`StartDeploy(protocol, conf)`
+  起一个后台任务，步骤依次是查源 → 装包或 `deps/source/configure/build/installbin`
+  → 装 systemd 单元 → 写配置 → `systemctl enable --now` → 校验 active。源里有包
+  就直接装、没有才编译，编译那几步显示成 skip。任何一步失败立即停下并把剩余步骤
+  标 skip，避免后续报错把真正的原因埋掉。写配置前把原文件备份成 `.bak`。
+- 前置条件不满足时返回 `EnvBlockedError`，页面按机器码取词条显示原因，不摆一个
+  点了必然失败的按钮。
+- `web/controllers/vpn.go`：`POST /vpn/service/deploy` 生成配置（账号取自「账号
+  管理」、`public_host` 取自当前访问地址、上报地址与 `api_key` 自动填充）、启动
+  任务，并把入口按直连模式记成已启用；`GET /vpn/service/deploy/status` 返回任务
+  进度供轮询。中继模式直接拒绝：守护进程要绑在「端口+10000」上，那台机器多半不在
+  这台主机。
+- 页面：配置列上方显示「后端已就绪 / 一键安装并启用 / 不能部署的原因」，任务跑起来
+  后逐步显示每个步骤的状态、命令原文与输出尾部（编译错误在最后几十行），成功后
+  整页刷新让探测跟着更新。
+- `languages.xml` 新增 22 条中英词条（4 个环境原因、3 个任务状态、5 个步骤状态、
+  12 个步骤名）。
+- 新增 `TestVpnDeployLangKeysDefined` 锁住「步骤名 / 状态 / 环境原因 ↔ 词条」：
+  这些 key 在模板里是 `word-vpndeploystep{{.Key}}` 拼出来的，静态扫描抓不到。
 
+**验证**：
 
+- `server/vpn` 新增 8 个用例：四类环境原因、非 Linux 优先判定、SOCKS5 无后端、
+  已装且在跑、`EnvBlockedError` 带协议与原因、已在运行时拒绝重复部署、步骤清单随
+  systemd 与后端变化、输出截断保留尾部、写配置前备份、包管理器回落。
+- 真实 `nps.exe`（`web_port=18211`，junction 链入仓库 `web`）+ 10 项断言全过：
+  Windows 上 SSTP / PPTP 等行显示「一键部署只能在 Linux 上进行」的原因、不渲染
+  部署按钮、`POST /vpn/service/deploy` 不崩且页面正常、`status` 返回
+  `{"found":false}`、页面无 `Missing language string`。
+- `go build` / `go vet` / `go test -count=1`（14 包）全通过。
 
+未验证：真实 Linux 上的安装与编译（本机没有 Linux 机器，`apt-get` / `cmake` /
+`systemctl` 三步只用用例覆盖到命令拼装与门禁，没有真跑过）；strongSwan 的「一键」
+只覆盖到写 `swanctl.conf` + `swanctl --load-all`，Debian 包拆分仍需手工补
+`strongswan-pki` 之类，这条路径会走到
+`automatic build is only implemented for accel-ppp` 的分支。
 
+## 0.39.0 真机验证（Ubuntu 22.04 / accel-ppp 源码编译）
 
+前面的 0.39.0 只做到「生成配置 + 门禁」，真实 Linux 上没跑过。这一轮在
+一台 Ubuntu 22.04（x86_64、root）上把整条链路跑通了，并据此修掉 6 个
+只有真机才暴露的问题：
+
+- **SSTP 选项名错**：accel-pppd 认的是 `ssl-pemfile` / `ssl-keyfile`，
+  不是 `ssl-cert` / `ssl-key`；而且不写 `accept=ssl` 时它**完全不建 SSL_CTX**，
+  客户端拿到的是一句 HTTP 404，Windows 只说「尝试的 VPN 隧道失败」。
+  源码里 `ssl_load_config()` 只在 `accept` 含 `ssl` 时才走 TLS。
+- **`bind` 不接受端口**：`bind=127.0.0.1:10443` 会被 `inet_pton` 判成非法地址、
+  静默退回 `INADDR_ANY`，端口仍取默认值（SSTP=443），于是去抢 nps 已经占着的 443。
+  改成 `bind` 与 `port` 分开写（`splitBind`）。
+- **缺 `[client-ip-range]`**：不写这个段 accel-pppd 会拒绝所有接入；写成内网段
+  （`10.8.0.0/24`）会把公网客户端全挡掉，日志是 `IP is out of client-ip-range`。
+  这个段是「允许接入的来源」，不是分配池，正确值是 `0.0.0.0/0`。
+- **账号必须独立成文件**：`[chap-secrets]` 段只认一个文件路径，把
+  `用户=*密码` 直接写进配置等于没有账号。改为写 chap-secrets 文件，
+  并在 `[modules]` 里启用 `chap-secrets` 模块。
+- **一份配置要能装多个协议**：accel-pppd 只有一份配置，部署 SSTP 不能把 PPTP
+  的段冲掉。新增 `ExtraProtocols`，同机已启用的 accel 协议一起写进配置。
+- **已安装就不再拒绝部署**：原来 `StartDeploy` 见「已安装且运行」直接报错，
+  等于装好之后后台再也改不动端口/账号/协议。改为 `Reconfigure` 模式：跳过装包与
+  编译，只重写配置 → `systemctl restart` → 校验。`enable --now` 对已 active 的
+  服务不会重启，所以必须显式 `restart`。
+
+**真机验证结果**（`156.238.229.201`，公网可达）：
+
+- SSTP：真实 `SSTP_DUPLEX_POST` 经 TLS 返回 `200`，证书 `CN=156.238.229.201`、
+  带 `serverAuth` EKU
+- PPTP：真实 SCCRQ 控制报文收到 SCCRP（`ctrl=2`），GRE 模块可用
+- 同一份配置里 SSTP(1443) 与 PPTP(1723) 同时监听，两个协议各自握手成功
+- 页面一键部署：登录 → `POST /vpn/service/deploy` → 步骤 `check`/`unit` 为 skip、
+  `config` 写入 4 个文件、`start` 执行 `systemctl restart accel-ppp`、
+  `verify` 报出实际监听端口
+- IKEv2：清掉两条早期遗留的 UDP 500/4500 隧道后，strongSwan 绑定 500/4500，
+  `ikev2-eap` 完成真实 `IKE_SA_INIT` 往返
+  （协商 `AES_CBC_128/HMAC_SHA2_256_128/CURVE_25519`）
+
+**未验证**：Windows 自带 IKEv2 客户端的 EAP 凭据在非交互环境下无法注入
+（`rasdial` 报 703），所以 IKEv2 只验到 `IKE_SA_INIT`，没做完整 EAP 认证与
+隧道建立；SSTP / PPTP 也只到协议握手层，没有用真实客户端完整拨号上网。

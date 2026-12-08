@@ -1,4 +1,4 @@
-﻿﻿<div class="wrapper wrapper-content animated fadeInRight">
+﻿﻿﻿﻿<div class="wrapper wrapper-content animated fadeInRight">
     {{template "vpn/nav.html" .}}
 
     <div class="row">
@@ -55,6 +55,40 @@
                                     {{end}}
                                 {{end}}
                                 {{if eq true .Enabled}}
+                                {{/* 守护进程本身要装、要起，这与「nps 有没有监听入口」是两件事：
+                                     入口能开但 accel-pppd 不在时，客户端只会说「VPN 隧道失败」。
+                                     平台/权限不满足就直接说原因，不摆一个点了必然失败的按钮 */}}
+                                {{if .EnvKey}}
+                                <div class="small text-warning m-t-xs" langtag="{{.EnvKey}}"></div>
+                                {{else}}
+                                {{/* 已装好也要给入口：改端口、改账号、加协议都得重写配置并重启。
+                                     这是最常见的一条路径，把它藏起来等于装好之后后台就改不动了 */}}
+                                <form method="post" action="{{$.web_base_url}}/vpn/service/deploy" class="m-t-xs">
+                                    <input type="hidden" name="protocol" value="{{.Protocol}}">
+                                    <input type="hidden" name="mode" value="direct">
+                                    <button class="btn btn-primary btn-xs" type="submit"
+                                            langtag="word-vpndeploystart"></button>
+                                    <span class="small text-muted" langtag="info-vpndeployhint"></span>
+                                </form>
+                                {{end}}
+                                {{if .Deploy}}
+                                <div class="small m-t-xs js-deploy" data-protocol="{{.Protocol}}"
+                                     data-state="{{.Deploy.State}}">
+                                    <div class="m-b-xs">
+                                        <span langtag="word-vpndeploystate"></span>
+                                        <span langtag="word-vpndeploystate{{.Deploy.State}}"></span>
+                                        <span class="text-muted js-deploy-progress"></span>
+                                    </div>
+                                    {{range .Deploy.Steps}}
+                                    <div class="js-deploy-step" data-state="{{.State}}">
+                                        <span langtag="word-vpndeploystep{{.Key}}"></span>
+                                        <span class="label label-default" langtag="word-vpndeploystepstate{{.State}}"></span>
+                                        {{if .Cmd}}<div><code class="text-muted">{{.Cmd}}</code></div>{{end}}
+                                        {{if .Output}}<pre class="small m-b-none" style="max-height:8em;overflow:auto">{{.Output}}</pre>{{end}}
+                                    </div>
+                                    {{end}}
+                                </div>
+                                {{end}}
                                 {{/* 探测跟着状态走：徽章说「在跑」，下面就该说
                                      它在哪个地址上应答、不通时下一步做什么 */}}
                                 <div class="small m-t-xs {{if eq true .ProbeOK}}text-muted{{else}}text-danger{{end}}">
@@ -75,6 +109,17 @@
                             </td>
                             <td>
                                 {{if or .CanRelay .CanDirect}}
+                                {{if and (or .CanRelay .CanDirect) .EnvKey}}
+                                <div class="small text-warning m-t-xs" langtag="{{.EnvKey}}"></div>
+                                {{end}}
+                                {{if and (or .CanRelay .CanDirect) (not .EnvKey)}}
+                                <form method="post" action="{{$.web_base_url}}/vpn/service/deploy" class="m-t-xs">
+                                    <input type="hidden" name="protocol" value="{{.Protocol}}">
+                                    <input type="hidden" name="mode" value="direct">
+                                    <button class="btn btn-primary btn-xs" type="submit"
+                                            langtag="word-vpndeploystart"></button>
+                                </form>
+                                {{end}}
                                 <form method="post" action="{{$.web_base_url}}/vpn/service/save" class="form-inline">
                                     <input type="hidden" name="protocol" value="{{.Protocol}}">
                                     <input type="hidden" name="enabled" value="{{if eq true .Enabled}}0{{else}}1{{end}}">
@@ -187,6 +232,29 @@
             syncVpnServiceForm($(this));
         }).find(".js-mode").on("change", function () {
             syncVpnServiceForm($(this).closest("form"));
+        });
+
+        // 部署是几分钟的后台任务：轮询进度，结束（成功或失败）后整页刷新一次。
+        // 探测结果是服务端渲染时算出来的，不刷新就一直是点按钮之前那份。
+        $(".js-deploy").each(function () {
+            var box = $(this);
+            if (box.attr("data-state") !== "running") { return; }
+            var protocol = box.attr("data-protocol");
+            var timer = setInterval(function () {
+                $.getJSON("{{$.web_base_url}}/vpn/service/deploy/status", { protocol: protocol }, function (task) {
+                    if (!task || task.found === false) { return; }
+                    var steps = task.steps || [];
+                    var done = 0;
+                    for (var i = 0; i < steps.length; i++) {
+                        if (steps[i].state === "ok" || steps[i].state === "skip") { done++; }
+                    }
+                    box.find(".js-deploy-progress").text(done + "/" + steps.length);
+                    if (task.state !== "running") {
+                        clearInterval(timer);
+                        window.location.reload();
+                    }
+                });
+            }, 3000);
         });
 
         // 原始字节数没有单位意义，交给 language.js 里的 changeunit 换算

@@ -35,10 +35,14 @@ type Request struct {
 	Pool       string `json:"pool"`
 	DNS        string `json:"dns"`
 	PSK        string `json:"psk"`
-	CertCN     string `json:"cert_cn"`
-	Users      []User `json:"users"`
-	ReportURL  string `json:"report_url"`
-	ReportKey  string `json:"report_key"`
+	ListenPort int    `json:"listen_port"`
+	// ExtraProtocols 是同一台机器上其它已启用的 accel 协议（pptp/l2tp/sstp），
+	// 它们要出现在同一份配置里，否则部署一个协议会把另一个的段冲掉
+	ExtraProtocols []string `json:"extra_protocols"`
+	CertCN         string   `json:"cert_cn"`
+	Users          []User   `json:"users"`
+	ReportURL      string   `json:"report_url"`
+	ReportKey      string   `json:"report_key"`
 }
 
 // TunnelSpec 是一条需要在 nps 上新建的隧道映射
@@ -144,7 +148,7 @@ func BuildPlan(req Request) (*Plan, error) {
 		}
 		plan.Files = append(plan.Files, ConfigFile{
 			Path:    "/etc/accel-ppp.conf",
-			Content: accelConf(p, pool, dns, req.Users, certPair{}, "", true),
+			Content: accelConfigFor(accelSections(req, p, ""), pool, dns, certPair{}, true),
 		})
 		plan.Steps = append(plan.Steps, accelInstallSteps(direct)...)
 		plan.Steps = append(plan.Steps,
@@ -179,7 +183,7 @@ func BuildPlan(req Request) (*Plan, error) {
 		}
 		plan.Files = append(plan.Files, ConfigFile{
 			Path:    "/etc/accel-ppp.conf",
-			Content: accelConf(p, pool, dns, req.Users, certPair{}, bind, true),
+			Content: accelConfigFor(accelSections(req, p, bind), pool, dns, certPair{}, true),
 		})
 		if strings.TrimSpace(req.PSK) == "" {
 			plan.Warnings = append(plan.Warnings, "没有给 psk：IPsec 阶段需要预共享密钥，strongSwan 侧请参考 ipsec 协议生成的配置补上")
@@ -229,7 +233,7 @@ func BuildPlan(req Request) (*Plan, error) {
 		}
 		plan.Files = append(plan.Files, ConfigFile{
 			Path:    "/etc/accel-ppp.conf",
-			Content: accelConf(p, pool, dns, req.Users, cert, bind, true),
+			Content: accelConfigFor(accelSections(req, p, bind), pool, dns, cert, true),
 		})
 		plan.Steps = append(plan.Steps,
 			"生成自签证书（生产环境换成正式证书，SAN 必须包含客户端连接的域名）："+
@@ -392,14 +396,14 @@ func BuildPlan(req Request) (*Plan, error) {
 
 	if p.Backend == "accel-pppd" {
 		plan.Warnings = append(plan.Warnings,
-			"账号段按 accel-ppp 的 [chap-secrets] 写法生成（登录名=*密码），不同发行版打包的版本略有差异，落盘前对照官方 sample 核一遍")
+			"账号单独落盘到 /etc/accel-ppp/chap-secrets（pppd 格式：「登录名」 * 「密码」 *），[chap-secrets] 段只引路径；后台改了账号要重新落盘这个文件")
 		plan.Steps = append(plan.Steps,
 			"给 /var/log/accel-ppp 配 logrotate（长期运行不轮转会写满磁盘）："+
 				"printf '/var/log/accel-ppp/*.log {\\n daily\\n rotate 7\\n compress\\n missingok\\n}\\n' > /etc/logrotate.d/accel-ppp")
 		// 会话上报脚本：后台的「在线客户端」就是靠它把 accel-ppp 的会话与流量送回来
 		plan.Files = append(plan.Files, accountingFiles(p.Name, req.ReportURL, req.ReportKey)...)
 		plan.Steps = append(plan.Steps,
-			"落盘 "+upScriptPath+" 与 "+downScriptPath+"，chmod +x 两个脚本；[ppp] 段的 ip-up / ip-down 已指向它们")
+			"落盘 "+upScriptPath+" 与 "+downScriptPath+"，chmod +x 两个脚本；[pppd-compat] 段的 ip-up / ip-down 已指向它们")
 		if strings.TrimSpace(req.ReportURL) != "" && strings.TrimSpace(req.ReportKey) != "" {
 			// 后台已经把访问地址与 api_key 填进脚本，这一步只剩「能不能连通」要确认
 			plan.Steps = append(plan.Steps,
@@ -432,7 +436,54 @@ func BuildPlan(req Request) (*Plan, error) {
 			"直连模式：公网端口由守护进程自己占用，nps 只生成配置与显示状态。"+
 				"nps 的域名代理（http_proxy_port / https_proxy_port）不能与这些端口重叠，否则守护进程会绑不上")
 	}
+	// 账号单独成文件：accel-pppd 的 [chap-secrets] 段只认一个文件路径，
+	// 把账号直接写进那个段等于没有账号（实机上客户端只会认证失败）
+	if p.Backend == "accel-pppd" {
+		plan.Files = append(plan.Files, ConfigFile{
+			Path:    accelSecretsPath,
+			Content: accelSecrets(req.Users),
+		})
+	}
 	return plan, nil
+}
+
+// accelSections 拼出配置里要写的 ctrl 段：当前协议 + 同机其它已启用的 accel 协议。
+// 中继模式下当前协议必须钉在转发目标上，其它协议用各自的默认端口。
+func accelSections(req Request, current Protocol, relayBind string) []accelSection {
+	out := []accelSection{{
+		Name: current.Name,
+		Bind: pickBind(relayBind, listenBind(req.ListenPort, current.Name)),
+	}}
+	for _, name := range req.ExtraProtocols {
+		name = strings.ToLower(strings.TrimSpace(name))
+		if name == "" || name == current.Name {
+			continue
+		}
+		// 只有 accel 管的协议才有对应 ctrl 段
+		if accelDefaultPort(name) == 0 {
+			continue
+		}
+		out = append(out, accelSection{Name: name})
+	}
+	return out
+}
+
+// listenBind 把直连时用户选的端口变成 accel-pppd 的 bind/port 片段。
+// SSTP 的默认端口是 443，而 443 通常已经被 nps 自己的域名代理占着，
+// 能不能改端口直接决定它能不能起来。
+func listenBind(port int, name string) string {
+	if port <= 0 || port == accelDefaultPort(name) {
+		return ""
+	}
+	return "0.0.0.0:" + strconv.Itoa(port)
+}
+
+// pickBind 中继优先：那条链路必须钉在转发目标上；否则用直连端口。
+func pickBind(relay, direct string) string {
+	if relay != "" {
+		return relay
+	}
+	return direct
 }
 
 // installStep 区分两种拓扑该在哪台机器上装守护进程。

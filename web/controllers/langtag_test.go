@@ -159,6 +159,40 @@ func TestVpnProtocolLangKeys(t *testing.T) {
 	}
 }
 
+// 一键部署的步骤名与状态是模板里拼出来的 key（word-vpndeploystep{{.Key}}），
+// 静态扫描抓不到。少一条，用户点下去只会看到一行 Missing language string。
+func TestVpnDeployLangKeysDefined(t *testing.T) {
+	defined := readLangIDs(t)
+	for _, key := range vpn.DeployStepKeys() {
+		want := "word-vpndeploystep" + key
+		if !defined[want] {
+			t.Errorf("部署步骤 %q 的词条 %q 未定义", key, want)
+		}
+	}
+	for _, state := range vpn.DeployStepStates() {
+		want := "word-vpndeploystepstate" + state
+		if !defined[want] {
+			t.Errorf("步骤状态 %q 的词条 %q 未定义", state, want)
+		}
+	}
+	for _, state := range []string{vpn.DeployRunning, vpn.DeployOK, vpn.DeployFailed} {
+		want := "word-vpndeploystate" + state
+		if !defined[want] {
+			t.Errorf("任务状态 %q 的词条 %q 未定义", state, want)
+		}
+	}
+	// 本机不能部署时的原因也是拼出来的：info-vpnenv + 机器码
+	for _, block := range []string{vpn.EnvNotLinux, vpn.EnvNotRoot, vpn.EnvNoSystemd, vpn.EnvNoBackend} {
+		if block == "" {
+			continue
+		}
+		want := "info-vpnenv" + block
+		if !defined[want] {
+			t.Errorf("环境限制 %q 的词条 %q 未定义", block, want)
+		}
+	}
+}
+
 func readLangIDs(t *testing.T) map[string]bool {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "static", "page", "languages.xml"))

@@ -455,7 +455,10 @@ func TestBuildPlanRelayKeepsTunnel(t *testing.T) {
 	if len(plan.Tunnels) != 1 || plan.Tunnels[0].Port != 443 {
 		t.Fatalf("relay plan should contain the 443 tunnel: %+v", plan.Tunnels)
 	}
-	if !strings.Contains(plan.Files[0].Content, "bind=127.0.0.1:10443") {
-		t.Errorf("relay plan should bind the relay target:\n%s", plan.Files[0].Content)
+	// bind 只认裸地址，端口必须单独给：写成 bind=host:port 会被 accel-pppd
+	// 静默忽略并退回默认端口（SSTP 就是 443），与 nps 的域名代理撞车
+	if !strings.Contains(plan.Files[0].Content, "bind=127.0.0.1\n") ||
+		!strings.Contains(plan.Files[0].Content, "port=10443\n") {
+		t.Errorf("relay plan should split bind and port:\n%s", plan.Files[0].Content)
 	}
 }

@@ -30,6 +30,8 @@ var vpnAccountWrites = [][2]string{
 	{"/vpn/account/delete", "AccountDelete"},
 	{"/vpn/service/save", "ServiceSave"},
 	{"/vpn/service/remove", "ServiceRemove"},
+	{"/vpn/service/deploy", "ServiceDeploy"},
+	{"/vpn/service/deploy/status", "ServiceDeployStatus"},
 }
 
 func Init() {
@@ -55,6 +57,8 @@ func Init() {
 		for _, route := range vpnAccountWrites {
 			ns.Router(route[0], &controllers.VpnController{}, "post:"+route[1])
 		}
+		// 部署进度是轮询的，必须同时认 GET：上面那批统一注册成 post:
+		ns.Router("/vpn/service/deploy/status", &controllers.VpnController{}, "get:ServiceDeployStatus")
 		beego.AddNamespace(ns)
 	} else {
 		beego.Router("/", &controllers.IndexController{}, "*:Index")
@@ -67,6 +71,7 @@ func Init() {
 		for _, route := range vpnAccountWrites {
 			beego.Router(route[0], &controllers.VpnController{}, "post:"+route[1])
 		}
+		beego.Router("/vpn/service/deploy/status", &controllers.VpnController{}, "get:ServiceDeployStatus")
 		beego.AutoRouter(&controllers.AiController{})
 	}
 	// AI 反代起在独立端口，挂在 web 端口之外；未配置 ai_proxy_port 时什么都不做。

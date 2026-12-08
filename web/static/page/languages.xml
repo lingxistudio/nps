@@ -1483,6 +1483,118 @@
 		<zh-CN>转发到</zh-CN>
 		<en-US>Forward to</en-US>
 	</lang>
+	<lang id="word-vpndeploystart">
+		<zh-CN>一键安装并启用</zh-CN>
+		<en-US>Install and enable</en-US>
+	</lang>
+	<lang id="word-vpndeployready">
+		<zh-CN>后端已就绪</zh-CN>
+		<en-US>Backend ready</en-US>
+	</lang>
+	<lang id="info-vpndeployhint">
+		<zh-CN>本机自动装好守护进程并写入配置，需要 root 与网络</zh-CN>
+		<en-US>Installs the daemon and writes its config on this host; needs root and network</en-US>
+	</lang>
+	<lang id="info-vpnenvos">
+		<zh-CN>一键部署只能在 Linux 上进行：accel-ppp 与 strongSwan 依赖内核的 PPP 与 XFRM，Windows / macOS 上没有等价实现</zh-CN>
+		<en-US>One-click deploy is Linux-only: accel-ppp and strongSwan rely on kernel PPP and XFRM</en-US>
+	</lang>
+	<lang id="info-vpnenvroot">
+		<zh-CN>nps 当前不是以 root 运行的，安装软件包与写 /etc 下的配置都需要 root。请用 root 启动 nps，或按「部署计划」里的命令手工安装</zh-CN>
+		<en-US>nps is not running as root; installing packages and writing /etc need root. Start nps as root, or install manually with the commands in the deployment plan</en-US>
+	</lang>
+	<lang id="info-vpnenvnosystemd">
+		<zh-CN>本机没有 systemd，装好后需要自己拉起守护进程（容器里常见）</zh-CN>
+		<en-US>No systemd on this host; start the daemon yourself after installing</en-US>
+	</lang>
+	<lang id="info-vpnenvnobackend">
+		<zh-CN>该协议没有外部守护进程</zh-CN>
+		<en-US>This protocol has no external daemon</en-US>
+	</lang>
+	<lang id="word-vpndeploystate">
+		<zh-CN>部署状态</zh-CN>
+		<en-US>Deploy status</en-US>
+	</lang>
+	<lang id="word-vpndeploystaterunning">
+		<zh-CN>进行中</zh-CN>
+		<en-US>Running</en-US>
+	</lang>
+	<lang id="word-vpndeploystateok">
+		<zh-CN>已完成</zh-CN>
+		<en-US>Done</en-US>
+	</lang>
+	<lang id="word-vpndeploystatefail">
+		<zh-CN>失败</zh-CN>
+		<en-US>Failed</en-US>
+	</lang>
+	<lang id="word-vpndeploystepstatepending">
+		<zh-CN>等待</zh-CN>
+		<en-US>Pending</en-US>
+	</lang>
+	<lang id="word-vpndeploystepstaterunning">
+		<zh-CN>进行中</zh-CN>
+		<en-US>Running</en-US>
+	</lang>
+	<lang id="word-vpndeploystepstateok">
+		<zh-CN>完成</zh-CN>
+		<en-US>OK</en-US>
+	</lang>
+	<lang id="word-vpndeploystepstatefail">
+		<zh-CN>失败</zh-CN>
+		<en-US>Failed</en-US>
+	</lang>
+	<lang id="word-vpndeploystepstateskip">
+		<zh-CN>跳过</zh-CN>
+		<en-US>Skipped</en-US>
+	</lang>
+	<lang id="word-vpndeploystepcheck">
+		<zh-CN>检查软件源</zh-CN>
+		<en-US>Check package repo</en-US>
+	</lang>
+	<lang id="word-vpndeploystepinstall">
+		<zh-CN>安装软件包</zh-CN>
+		<en-US>Install package</en-US>
+	</lang>
+	<lang id="word-vpndeploystepdeps">
+		<zh-CN>安装编译依赖</zh-CN>
+		<en-US>Install build dependencies</en-US>
+	</lang>
+	<lang id="word-vpndeploystepsource">
+		<zh-CN>下载源码</zh-CN>
+		<en-US>Fetch source</en-US>
+	</lang>
+	<lang id="word-vpndeploystepconfigure">
+		<zh-CN>配置构建</zh-CN>
+		<en-US>Configure build</en-US>
+	</lang>
+	<lang id="word-vpndeploystepbuild">
+		<zh-CN>编译</zh-CN>
+		<en-US>Compile</en-US>
+	</lang>
+	<lang id="word-vpndeploystepinstallbin">
+		<zh-CN>安装二进制</zh-CN>
+		<en-US>Install binary</en-US>
+	</lang>
+	<lang id="word-vpndeploystepunit">
+		<zh-CN>安装 systemd 单元</zh-CN>
+		<en-US>Install systemd unit</en-US>
+	</lang>
+	<lang id="word-vpndeploystepconfig">
+		<zh-CN>写入配置文件</zh-CN>
+		<en-US>Write config file</en-US>
+	</lang>
+	<lang id="word-vpndeploystepload">
+		<zh-CN>加载配置</zh-CN>
+		<en-US>Load config</en-US>
+	</lang>
+	<lang id="word-vpndeploystepstart">
+		<zh-CN>启动服务</zh-CN>
+		<en-US>Start service</en-US>
+	</lang>
+	<lang id="word-vpndeploystepverify">
+		<zh-CN>校验监听</zh-CN>
+		<en-US>Verify listener</en-US>
+	</lang>
 	<lang id="word-vpnservicestart">
 		<zh-CN>启用</zh-CN>
 		<en-US>Enable</en-US>

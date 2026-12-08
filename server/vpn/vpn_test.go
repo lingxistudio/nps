@@ -122,10 +122,13 @@ func TestBuildPlanPPTPStaysAtEdge(t *testing.T) {
 		t.Fatalf("PPTP 不应给出隧道清单，得到 %+v", plan.Tunnels)
 	}
 	conf := plan.Files[0].Content
-	for _, want := range []string{"[pptp]", "pptp\nauth_mschap_v2", "alice=*s3cret", "gw-ip-address=192.168.100.1"} {
+	for _, want := range []string{"[pptp]", "pptp\nauth_mschap_v2", "chap-secrets=/etc/accel-ppp/chap-secrets", "gw-ip-address=192.168.100.1"} {
 		if !strings.Contains(conf, want) {
 			t.Fatalf("配置里缺少 %q:\n%s", want, conf)
 		}
+	}
+	if !planFileHas(plan.Files, accelSecretsPath, `"alice" * "s3cret" *`) {
+		t.Fatalf("账号必须落到独立的 chap-secrets 文件: %+v", plan.Files)
 	}
 	if !hasWarning(plan.Warnings, "GRE") {
 		t.Fatalf("应当提示 GRE 无法承载: %v", plan.Warnings)
@@ -153,7 +156,7 @@ func TestBuildPlanSSTPUsesTCPTunnel(t *testing.T) {
 		t.Fatalf("隧道 target 不对: %s", plan.Tunnels[0].Target)
 	}
 	conf := plan.Files[0].Content
-	if !strings.Contains(conf, "[sstp]") || !strings.Contains(conf, "ssl-cert=/etc/accel-ppp/sstp.pem") {
+	if !strings.Contains(conf, "[sstp]") || !strings.Contains(conf, "ssl-pemfile=/etc/accel-ppp/sstp.pem") {
 		t.Fatalf("SSTP 配置缺少证书项:\n%s", conf)
 	}
 	if plan.Client.Server != "https://vpn.example.com" {
@@ -337,6 +340,16 @@ func hasStep(steps []string, keyword string) bool {
 func hasWarning(list []string, keyword string) bool {
 	for _, w := range list {
 		if strings.Contains(w, keyword) {
+			return true
+		}
+	}
+	return false
+}
+
+// planFileHas 判断计划里是否包含某个配置文件且内容含指定片段
+func planFileHas(files []ConfigFile, path, want string) bool {
+	for _, f := range files {
+		if f.Path == path && strings.Contains(f.Content, want) {
 			return true
 		}
 	}
