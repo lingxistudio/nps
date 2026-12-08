@@ -1185,6 +1185,57 @@ Edge（本机没有 Playwright 自带 chromium），启用 PPTP 直连 1723 与 
 `conf/vpn_services.json` 不可写，本机得先改目录权限）；并发探测的提速幅度没有量化，
 只验证了结果与串行一致。
 
+## 0.38.1 部署计划修正：accel-ppp 安装指令与 IKEv2 落地步骤
+
+**背景**：用户实机反馈两条——`apt install accel-ppp` 报 `E: Unable to locate package`，
+IKEv2（EAP）仍拨不通。以下事实全部拿一手材料核过，不是凭印象：
+
+- `deb.debian.org pool/main/a/accel-ppp` 与 `archive.ubuntu.com pool/universe/a/accel-ppp`
+  均 **404**，加上用户实机 apt 输出：Debian/Ubuntu 官方源根本没有这个包，
+  计划里那句安装指令必然失败。
+- accel-ppp 上游 README：构建只要 CMake ≥3.10 + OpenSSL + **PCRE2**；
+  `contrib/accel-ppp.service` 的 ExecStart 是 `/usr/sbin/accel-pppd -d -p /var/run/accel-pppd.pid -c /etc/accel-ppp.conf`。
+- Debian strongswan 6.1.0-2 的 `debian/control`：元包 `strongswan` 只拉 `charon-systemd` +
+  `strongswan-swanctl`，**不含 `strongswan-pki`（pki 命令）**；`eap-mschapv2` 在
+  `libcharon-extauth-plugins`、`eap-identity` 在 `libcharon-extra-plugins`，都不在依赖链上。
+  缺任何一个，客户端拿到的都只是「尝试的 VPN 隧道失败」。
+- Debian 的 `strongswan.service`（charon-systemd 包内）自带
+  `ExecStartPost=/usr/sbin/swanctl --load-all --noprompt`，启动即加载配置。
+- strongSwan 官方 Windows 文档（interop/windowsCertRequirements、interop/windowsClients）：
+  网关证书**必须**带 `serverAuth` EKU（`pki --issue --flag serverAuth`）；IP 必须写成
+  dNSName 型 SAN（`--san @x.x.x.x`，iPAddress 型 Windows 报 13801）；EAP-MSCHAPv2
+  需要 `eap-identity` 插件；Windows 7+ 自带 IKEv2 客户端（EAP 用户名密码）。
+
+**改动**：
+
+- `plan.go`：新增 `accelInstallSteps()`（查源 → 编译 → 装 contrib 单元，prefix=/usr 对齐
+  单元路径）与 `sanArg()`（IP 加 @ 前缀）；PPTP/L2TP/SSTP 三处安装步骤全部换用它，
+  删掉「apt install accel-ppp」；IKEv2 步骤重写——点名装 `strongswan-pki` +
+  `libcharon-extauth-plugins` + `libcharon-extra-plugins`、给出整段可照抄的 pki 命令
+  （证书文件名与配置 `certs = <cn>.pem` 锁死、带 `--flag serverAuth --flag ikeIntermediate`、
+  IP 走 `@` 前缀）、启动与自检三连（`swanctl --list-conns` / `ss -lnup` / `journalctl`）、
+  CA 导入客户端信任、Windows/iOS 自带客户端的建连路径；ClientHint 纠正
+  「Windows 需要 strongSwan/其他客户端」的错误说法；IPsec 分支补安装步骤
+  （IKEv1 PSK 不需要 pki 与 EAP 插件，元包就够）。
+- `languages.xml`：`info-vpndaemon-accel` / `info-vpndaemon-strongswan` 改成与上面一致的
+  说法（中英各一条），不再教人装源里没有的包。
+- `lib/version` → 0.38.1。
+
+**验证**：
+
+- 新增 `plan_ikev2_test.go` 5 个用例：证书步骤↔配置文件名锁死 + serverAuth + `@` 前缀
+ （IP 与域名各跑一遍）、三个包必须点名、客户端提示与 CA 导入、三个 accel 协议的步骤里
+  不得出现 `apt install accel-ppp` 且必须含 policy / 编译 / 单元三件套、`sanArg`。
+- 真实 `nps.exe`（`web_port=18199`，junction 链入仓库 `web`）登录后 POST `/vpn/plan`：
+  ikev2 页 10 项、sstp 页 6 项断言全过（含 `--san @156.238.229.201`、
+  `certs = 156.238.229.201.pem`、`strongswan-pki`、`apt-cache policy accel-ppp`、
+  页面不再出现 `apt install accel-ppp`）。
+- `go build` / `go vet` / `gofmt -l` / `go test -count=1`（14 包）全通过。
+
+未验证：真实 Linux 上的 accel-ppp 编译安装与 strongSwan 实际拨号（本机没有 Linux
+边界机）；RHEL 系的 strongSwan 包拆分没查（只核了 Debian 的 control），步骤里用
+`pki --version` 自检兜底。
+
 
 
 

@@ -146,12 +146,12 @@ func BuildPlan(req Request) (*Plan, error) {
 			Path:    "/etc/accel-ppp.conf",
 			Content: accelConf(p, pool, dns, req.Users, certPair{}, "", true),
 		})
+		plan.Steps = append(plan.Steps, accelInstallSteps(direct)...)
 		plan.Steps = append(plan.Steps,
-			installStep(direct, "accel-ppp")+"（Debian/Ubuntu: apt install accel-ppp，或自行编译 1.12+）",
 			"落盘 /etc/accel-ppp.conf（见 files）",
 			"上游安全组/防火墙放行 TCP 1723 与 IP 协议 47（GRE）——GRE 没有端口，只放行 1723 会握手成功但数据不通",
 			"开启转发：sysctl -w net.ipv4.ip_forward=1，并加 SNAT：iptables -t nat -A POSTROUTING -s "+pool.CIDR+" -j MASQUERADE",
-			"systemctl start accel-ppp（或 accel-pppd -c /etc/accel-ppp.conf）",
+			"systemctl enable --now accel-ppp，再用 ss -lntp | grep 1723 确认是 accel-pppd 在听",
 		)
 		plan.Warnings = append(plan.Warnings,
 			"数据面 GRE 是 IP 协议 47，防火墙必须按协议放行而不是按端口放行；只开 1723 会「拨号成功但打不开网页」",
@@ -184,8 +184,9 @@ func BuildPlan(req Request) (*Plan, error) {
 		if strings.TrimSpace(req.PSK) == "" {
 			plan.Warnings = append(plan.Warnings, "没有给 psk：IPsec 阶段需要预共享密钥，strongSwan 侧请参考 ipsec 协议生成的配置补上")
 		}
+		plan.Steps = append(plan.Steps, accelInstallSteps(direct)...)
 		plan.Steps = append(plan.Steps,
-			"装 accel-ppp，落盘 /etc/accel-ppp.conf（见 files）",
+			"落盘 /etc/accel-ppp.conf（见 files），再 systemctl enable --now accel-ppp",
 		)
 		if direct {
 			plan.Steps = append(plan.Steps,
@@ -234,7 +235,10 @@ func BuildPlan(req Request) (*Plan, error) {
 			"生成自签证书（生产环境换成正式证书，SAN 必须包含客户端连接的域名）："+
 				"openssl req -x509 -nodes -days 3650 -newkey rsa:2048 -keyout "+cert.KeyFile+
 				" -out "+cert.CertFile+" -subj /CN="+cn+" -addext subjectAltName=DNS:"+cn,
-			"装 accel-ppp（apt install accel-ppp，或自行编译 1.12+），落盘 /etc/accel-ppp.conf（见 files）",
+		)
+		plan.Steps = append(plan.Steps, accelInstallSteps(direct)...)
+		plan.Steps = append(plan.Steps,
+			"落盘 /etc/accel-ppp.conf（见 files）",
 		)
 		if direct {
 			// 直连：没有隧道这一层，把 443 直接交给 accel-pppd
@@ -292,14 +296,40 @@ func BuildPlan(req Request) (*Plan, error) {
 			Path:    "/etc/swanctl/swanctl.conf",
 			Content: swanctlConf(p, pool, dns, req.Users, "", cn),
 		})
+		// Debian/Ubuntu 的 strongswan 元包只拉 charon-systemd + swanctl：不含 pki
+		// （strongswan-pki 是独立包），也不含 eap-mschapv2 / eap-identity 插件
+		// （分别在 libcharon-extauth-plugins、libcharon-extra-plugins）。缺任何一个，
+		// 客户端拿到的都只是「尝试的 VPN 隧道失败」：没有 pki 就生成不了证书，
+		// 没有插件则 EAP 身份交换或认证被 charon 直接拒掉。
 		plan.Steps = append(plan.Steps,
-			"生成服务端证书：ipsec pki --gen --outform pem > server.key，再用 ipsec pki --self/--pub + --issue 签发并写到 /etc/swanctl/x509、/etc/swanctl/private",
-			"落盘 /etc/swanctl/swanctl.conf（见 files），注意 certs/id 与证书 CN 一致",
-			"swanctl --load-all（或 systemctl restart strongswan）",
+			installStep(direct, "strongSwan")+"：apt-get install -y strongswan strongswan-pki "+
+				"libcharon-extauth-plugins libcharon-extra-plugins"+
+				"（strongswan-pki 提供 pki 命令；libcharon-extauth-plugins 提供 eap-mschapv2；"+
+				"libcharon-extra-plugins 提供 eap-identity，EAP 身份交换必需。RHEL 系改用 dnf install strongswan，"+
+				"装完用 pki --version 与 swanctl --version 自检缺哪个）",
+			// 三条硬要求：文件名与配置里的 certs 对上、serverAuth EKU（Windows 必查）、
+			// IP 走 @ 前缀的 DNS 型 SAN（iPAddress 型会让 Windows 报 13801）
+			"生成服务端证书，整段照抄。文件名必须是 "+cn+".pem：配置里 certs = "+cn+".pem 按这个名字"+
+				"去 x509 目录找证书，对不上时证书交换起不来，客户端只报「尝试的 VPN 隧道失败」；"+
+				"--flag serverAuth 是 Windows 的硬性要求，IP 用 @ 前缀写成 DNS 型 SAN（iPAddress 型报 13801）：",
+			"mkdir -p /etc/swanctl/{x509,x509ca,private} && "+
+				"pki --gen --type rsa --size 4096 --outform pem > /etc/swanctl/private/server.key && "+
+				"pki --self --ca --lifetime 3650 --in /etc/swanctl/private/server.key --type rsa "+
+				`--dn "CN=VPN-CA" --outform pem > /etc/swanctl/x509ca/ca.pem && `+
+				"pki --pub --in /etc/swanctl/private/server.key --type rsa | "+
+				`pki --issue --lifetime 1825 --cacert /etc/swanctl/x509ca/ca.pem --type rsa `+
+				`--dn "CN=`+cn+`" --san `+sanArg(cn)+` --flag serverAuth --flag ikeIntermediate `+
+				"--outform pem > /etc/swanctl/x509/"+cn+".pem && chmod 600 /etc/swanctl/private/server.key",
+			"落盘 /etc/swanctl/swanctl.conf（见 files）",
+			"启动并加载：systemctl enable --now strongswan（Debian 的 strongswan.service 里 ExecStartPost "+
+				"就是 swanctl --load-all --noprompt，不用再手动执行一遍；RHEL 系启动后再 swanctl --load-all）",
+			"自检三连：swanctl --list-conns 要列出 ikev2；ss -lnup | grep -E ':(500|4500)\\b' 要看到 charon；"+
+				"出错看 journalctl -u strongswan -n 30 --no-pager",
 		)
 		if direct {
 			plan.Steps = append(plan.Steps,
-				"放行 UDP 500 与 4500：strongSwan 自己听这两个端口，nps 不要再开 IKEv2 入口",
+				"放行 UDP 500 与 4500：strongSwan 自己听这两个端口，nps 不要再开 IKEv2 入口；"+
+					"云服务器还要在安全组放行 UDP 500、4500（安全组没放行时探测显示在监听，客户端照样连不上）",
 				"用 ss -lnup | grep -E ':(500|4500)\\b' 确认 charon 已经在听",
 			)
 		} else {
@@ -309,16 +339,24 @@ func BuildPlan(req Request) (*Plan, error) {
 		}
 		plan.Steps = append(plan.Steps,
 			"开启转发与 SNAT：iptables -t nat -A POSTROUTING -s "+pool.CIDR+" -j MASQUERADE",
-			"客户端新建 IKEv2 连接，地址填 "+cn+"，认证方式 EAP/MS-CHAPv2",
+			"把 CA 装进客户端信任：Windows 双击 ca.pem →「安装证书」→ 存放到「受信任的根证书颁发机构」；"+
+				"iOS/macOS 装同一份 CA 的描述文件。不装 CA 时客户端会报服务器证书不受信任",
+			"客户端新建连接（都用系统自带客户端，不用装第三方软件）："+
+				"Windows「设置 → 网络和 Internet → VPN → 添加 VPN」，VPN 类型选 IKEv2，服务器填 "+cn+
+				"，登录方式选「用户名和密码」；iOS/macOS 在 VPN 设置里选 IKEv2，服务器与远程 ID 都填 "+cn,
 		)
 		plan.Warnings = append(plan.Warnings,
 			"只放行 500 不放行 4500 时，前半段协商成功、数据面不通：NAT 后面的客户端一定会走 NAT-T",
+			"本计划的 IKEv2 用 EAP 账号密码认证。Windows 自带客户端不支持 IKEv2+PSK："+
+				"想要 PSK 请改用 ipsec 协议（IKEv1/L2TP/IPsec），或 strongSwan App / ShrewSoft 这类第三方客户端",
+			"部分 Windows 客户端会把用户名发成「域名\\用户名」，secrets 里配的是纯用户名，对不上就认证失败："+
+				"客户端只填用户名，或把 swanctl.conf 里该账号的 id 改成客户端实际发送的写法",
 		)
 		plan.Client = ClientHint{
 			Server:   cn,
 			Kind:     "IKEv2",
 			Accounts: accountLines(req.Users),
-			Note:     "iOS/macOS 内置 IKEv2（EAP 用户名密码），Windows 需要 strongSwan/其他客户端",
+			Note:     "Windows/iOS/macOS 都自带 IKEv2 客户端（EAP 用户名密码），先导入 CA 再连；连不上看 journalctl -u strongswan",
 		}
 	case "ipsec":
 		if strings.TrimSpace(req.PSK) == "" {
@@ -333,6 +371,7 @@ func BuildPlan(req Request) (*Plan, error) {
 			Content: swanctlConf(p, pool, dns, nil, req.PSK, cn),
 		})
 		plan.Steps = append(plan.Steps,
+			installStep(direct, "strongSwan")+"：apt-get install -y strongswan（IKEv1 PSK 不需要 pki 与 EAP 插件，元包就够）",
 			"落盘 /etc/swanctl/swanctl.conf（见 files）",
 			"swanctl --load-all（或 systemctl restart strongswan）",
 			"放行 UDP 500 与 IP 协议 50（ESP）；两端都开 forceencaps=yes 后方可改用 udp 4500",
@@ -400,9 +439,43 @@ func BuildPlan(req Request) (*Plan, error) {
 // 直连时就是 nps 所在的这台，不需要另找一台「边界机」。
 func installStep(direct bool, backend string) string {
 	if direct {
-		return "在 nps 所在这台服务器上安装 " + backend + "（它自己就是出口，不需要额外的边界机）"
+		return "在 nps 所在这台服务器上安装 " + backend + "（它自己就是出口，不再需要额外的边界机）"
 	}
 	return "在边界机安装 " + backend
+}
+
+// accelInstallSteps 给出 accel-ppp 的安装三步。
+//
+// 不再写「apt install accel-ppp」：Debian/Ubuntu 官方源里没有这个包
+// （deb.debian.org pool/main 与 archive.ubuntu.com pool/universe 均 404，
+// 用户实机执行 apt 也直接报 Unable to locate package），照那句做必然失败。
+// 依赖按上游 README：CMake ≥3.10、OpenSSL 开发文件、PCRE2 开发文件。
+// prefix 固定 /usr 是为了让二进制落在 /usr/sbin/accel-pppd，与上游
+// contrib 的 systemd 单元（ExecStart=/usr/sbin/accel-pppd -d -c /etc/accel-ppp.conf）
+// 对上，装完不用改单元。
+func accelInstallSteps(direct bool) []string {
+	return []string{
+		installStep(direct, "accel-ppp") + "，先查源里有没有：apt-get update && apt-cache policy accel-ppp",
+		"源里没有 candidate 就编译（Debian/Ubuntu 官方源通常就没有）：" +
+			"apt-get install -y cmake build-essential libssl-dev libpcre2-dev git && " +
+			"git clone --depth 1 https://github.com/accel-ppp/accel-ppp.git /tmp/accel-ppp && " +
+			"cmake -S /tmp/accel-ppp -B /tmp/accel-ppp/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr && " +
+			"cmake --build /tmp/accel-ppp/build -j$(nproc) && cmake --install /tmp/accel-ppp/build",
+		"装 systemd 单元（用上游 contrib 那份，路径与上面的 prefix=/usr 一致）：" +
+			"install -m644 /tmp/accel-ppp/contrib/accel-ppp.service /etc/systemd/system/ && systemctl daemon-reload",
+	}
+}
+
+// sanArg 决定 pki --san 的写法。
+// 按 strongSwan 的 Windows 证书要求文档：客户端连的 IP 必须放进 dNSName 型
+// SAN，iPAddress 型会让 Windows 直接报 13801；pki 里用 @ 前缀强制走 DNS 型。
+// 域名本来就写成 DNS 型，原样给。
+func sanArg(host string) string {
+	host = strings.TrimSpace(host)
+	if net.ParseIP(host) != nil {
+		return "@" + host
+	}
+	return host
 }
 
 // greTopologyWarning 说明 GRE / ESP 这类无端口协议与拓扑的关系

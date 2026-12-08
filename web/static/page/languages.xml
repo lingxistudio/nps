@@ -1588,12 +1588,12 @@
 		<en-US>Run:</en-US>
 	</lang>
 	<lang id="info-vpndaemon-accel">
-		<zh-CN>该协议由 accel-pppd 提供。没装先执行 apt install accel-ppp（CentOS/RHEL 是 dnf install accel-ppp），再执行 systemctl enable --now accel-ppp，最后回来看这一行是否变成「有进程在监听」。</zh-CN>
-		<en-US>This protocol is served by accel-pppd. If it is missing, run apt install accel-ppp (dnf install accel-ppp on CentOS/RHEL), then systemctl enable --now accel-ppp, and come back to see this line turn into "something is listening".</en-US>
+		<zh-CN>该协议由 accel-pppd 提供。Debian/Ubuntu 官方源里没有 accel-ppp 这个包（apt 会报 Unable to locate package），请按部署计划里的编译安装三步来；装完执行 systemctl enable --now accel-ppp，再回来看这一行是否变成「有进程在监听」。</zh-CN>
+		<en-US>This protocol is served by accel-pppd. Debian/Ubuntu do not ship an accel-ppp package (apt reports "Unable to locate package"), so follow the three build-from-source steps in the deployment plan, then run systemctl enable --now accel-ppp and come back to see this line turn into "something is listening".</en-US>
 	</lang>
 	<lang id="info-vpndaemon-strongswan">
-		<zh-CN>该协议由 strongSwan 提供。没装先执行 apt install strongswan，再执行 systemctl enable --now strongswan，最后回来看这一行是否变成「有进程在监听」。</zh-CN>
-		<en-US>This protocol is served by strongSwan. If it is missing, run apt install strongswan, then systemctl enable --now strongswan, and come back to see this line turn into "something is listening".</en-US>
+		<zh-CN>该协议由 strongSwan 提供。Debian/Ubuntu 上 apt install strongswan 之后还要装 strongswan-pki（pki 命令）与 libcharon-extauth-plugins、libcharon-extra-plugins（eap-mschapv2 / eap-identity 插件），否则证书生成与 EAP 认证都会失败；systemctl enable --now strongswan 会自动 swanctl --load-all。装完回来看这一行。</zh-CN>
+		<en-US>This protocol is served by strongSwan. On Debian/Ubuntu, apt install strongswan is not enough: also install strongswan-pki (the pki command) and libcharon-extauth-plugins, libcharon-extra-plugins (the eap-mschapv2 / eap-identity plugins), otherwise certificate generation and EAP authentication both fail. systemctl enable --now strongswan runs swanctl --load-all for you. Come back to see this line afterwards.</en-US>
 	</lang>
 	<lang id="info-vpnserviceedge">
 		<zh-CN>数据面是 GRE / 原生 ESP，没有端口，用户态转发不了；请把 accel-pppd 或 strongSwan 直接装在公网边界机上。</zh-CN>
