@@ -160,16 +160,25 @@ func npsOwnPorts() map[int]string {
 func ownPortConflict(protocol string, ports []RelayPort) string {
 	own := npsOwnPorts()
 	for _, p := range ports {
-		if label, ok := own[p.Port]; ok {
-			suggest := p.Port + 1000
-			if suggest > 65535 {
-				suggest = p.Port - 1000
-			}
-			return fmt.Sprintf("%s 想监听 %d，但这个端口已被 nps 自己占用（%s）。"+
-				"两种改法选一种：① 把上面那个端口改成 %d（客户端就连 你的域名:%d）；"+
-				"② 把配置里的 %s 留空并重启 nps",
-				protocol, p.Port, label, suggest, suggest, label)
+		label, ok := own[p.Port]
+		if !ok {
+			continue
 		}
+		// SSTP 只有 443 可用：Windows / iOS / Android 自带的 SSTP 客户端固定连 443，
+		// 界面上没有端口设置项（要连非标准端口得在客户端做 netsh interface portproxy）。
+		// 所以不能建议「改成 1443」——照做之后客户端根本连不上，只会更费解。
+		if protocol == "sstp" && p.Port == 443 {
+			return fmt.Sprintf("sstp 只能用 443：Windows 自带的 SSTP 客户端固定连 443，没有改端口的设置项。"+
+				"请把配置里的 %s 留空并重启 nps，把 443 让给 accel-pppd（实测这条是唯一直通的做法）", label)
+		}
+		suggest := p.Port + 1000
+		if suggest > 65535 {
+			suggest = p.Port - 1000
+		}
+		return fmt.Sprintf("%s 想监听 %d，但这个端口已被 nps 自己占用（%s）。"+
+			"两种改法选一种：① 把上面那个端口改成 %d（客户端就连 你的域名:%d）；"+
+			"② 把配置里的 %s 留空并重启 nps",
+			protocol, p.Port, label, suggest, suggest, label)
 	}
 	return ""
 }

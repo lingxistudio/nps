@@ -193,7 +193,7 @@ Admin entrance: **Tunnel management → VPN services**, five tabs:
 | Server-side VPN | pick topology, edit ports, enable/disable, see probe result, connections and traffic |
 | Accounts | add / disable / reset password / delete, scoped to a protocol if you want |
 | Online clients | who is connected, from where, which tunnel address, uptime, up/down |
-| Deployment plan | generate config and report script, or land on another intranet host |
+| Deployment plan | generate config and steps, or land on another intranet host (online clients are collected by nps itself) |
 
 | Protocol | Data plane | Direct (recommended) | Relay |
 | --- | --- | --- | --- |
@@ -215,7 +215,7 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/vpn/accounts \
 # ports and limitations of every protocol
 curl -s -H "Authorization: Bearer $API_KEY" http://127.0.0.1:8080/api/v1/vpn/protocols
 
-# deployment plan for SSTP: tunnels + accel-ppp.conf + report scripts + steps + warnings
+# deployment plan for SSTP: tunnels + accel-ppp.conf + steps + warnings
 # an empty users list reuses the accounts that are valid for this protocol
 curl -s -X POST http://127.0.0.1:8080/api/v1/vpn/plan \
   -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \

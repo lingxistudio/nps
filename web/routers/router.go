@@ -80,6 +80,9 @@ func Init() {
 	// 上次标记为启用的 VPN 服务端入口重新拉起来。单个端口绑不上只打日志，
 	// 不能因为一个 VPN 入口让整个后台起不来。
 	vpn.GetServices().Restore()
+	// 在线客户端采集：每 10 秒读一次 accel-ppp 的会话表并同步 ppp 接口计数。
+	// accel-pppd 没装 / 没配 [cli] 时只记一次原因，不影响其它功能。
+	vpn.StartCollector()
 }
 
 // apiNamespace 注册 /api/v1 下的全部路由。

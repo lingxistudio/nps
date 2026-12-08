@@ -148,13 +148,13 @@ func BuildPlan(req Request) (*Plan, error) {
 		}
 		plan.Files = append(plan.Files, ConfigFile{
 			Path:    "/etc/accel-ppp.conf",
-			Content: accelConfigFor(accelSections(req, p, ""), pool, dns, certPair{}, true),
+			Content: accelConfigFor(accelSections(req, p, ""), pool, dns, certPair{}, accelCLIDefaultPassword),
 		})
 		plan.Steps = append(plan.Steps, accelInstallSteps(direct)...)
 		plan.Steps = append(plan.Steps,
 			"落盘 /etc/accel-ppp.conf（见 files）",
 			"上游安全组/防火墙放行 TCP 1723 与 IP 协议 47（GRE）——GRE 没有端口，只放行 1723 会握手成功但数据不通",
-			"开启转发：sysctl -w net.ipv4.ip_forward=1，并加 SNAT：iptables -t nat -A POSTROUTING -s "+pool.CIDR+" -j MASQUERADE",
+			snatStep(pool.CIDR),
 			"systemctl enable --now accel-ppp，再用 ss -lntp | grep 1723 确认是 accel-pppd 在听",
 		)
 		plan.Warnings = append(plan.Warnings,
@@ -183,7 +183,7 @@ func BuildPlan(req Request) (*Plan, error) {
 		}
 		plan.Files = append(plan.Files, ConfigFile{
 			Path:    "/etc/accel-ppp.conf",
-			Content: accelConfigFor(accelSections(req, p, bind), pool, dns, certPair{}, true),
+			Content: accelConfigFor(accelSections(req, p, bind), pool, dns, certPair{}, accelCLIDefaultPassword),
 		})
 		if strings.TrimSpace(req.PSK) == "" {
 			plan.Warnings = append(plan.Warnings, "没有给 psk：IPsec 阶段需要预共享密钥，strongSwan 侧请参考 ipsec 协议生成的配置补上")
@@ -205,7 +205,7 @@ func BuildPlan(req Request) (*Plan, error) {
 			)
 		}
 		plan.Steps = append(plan.Steps,
-			"开启转发与 SNAT：iptables -t nat -A POSTROUTING -s "+pool.CIDR+" -j MASQUERADE",
+			snatStep(pool.CIDR),
 		)
 		plan.Client = ClientHint{
 			Server:   publicHost,
@@ -233,7 +233,7 @@ func BuildPlan(req Request) (*Plan, error) {
 		}
 		plan.Files = append(plan.Files, ConfigFile{
 			Path:    "/etc/accel-ppp.conf",
-			Content: accelConfigFor(accelSections(req, p, bind), pool, dns, cert, true),
+			Content: accelConfigFor(accelSections(req, p, bind), pool, dns, cert, accelCLIDefaultPassword),
 		})
 		plan.Steps = append(plan.Steps,
 			"生成自签证书（生产环境换成正式证书，SAN 必须包含客户端连接的域名）："+
@@ -256,11 +256,15 @@ func BuildPlan(req Request) (*Plan, error) {
 			)
 		}
 		plan.Steps = append(plan.Steps,
-			"放行公网 443；开启转发与 SNAT：sysctl -w net.ipv4.ip_forward=1 && iptables -t nat -A POSTROUTING -s "+pool.CIDR+" -j MASQUERADE",
+			"放行公网 443（云安全组同样要放行）",
+			snatStep(pool.CIDR),
 			"客户端填 https://"+cn+"，证书是自签时需要在客户端信任该证书",
 		)
 		plan.Warnings = append(plan.Warnings,
 			"证书 CN/SAN 与客户端地址不一致时，Windows 会直接报「服务器证书无效」并断开，SSTP 不会降级",
+			"客户端只能连 443：Windows/iOS/Android 自带的 SSTP 客户端固定用 443，界面上没有端口设置项，"+
+				"所以 nps 的 https_proxy_port 必须留空把 443 让出来——改成 1443 这类端口客户端根本连不上",
+			"自签证书必须带 serverAuth 用途（-addext extendedKeyUsage=serverAuth），否则 Windows 报 0x800B0109 证书无效",
 		)
 		if direct {
 			plan.Warnings = append(plan.Warnings,
@@ -342,7 +346,7 @@ func BuildPlan(req Request) (*Plan, error) {
 			)
 		}
 		plan.Steps = append(plan.Steps,
-			"开启转发与 SNAT：iptables -t nat -A POSTROUTING -s "+pool.CIDR+" -j MASQUERADE",
+			snatStep(pool.CIDR),
 			"把 CA 装进客户端信任：Windows 双击 ca.pem →「安装证书」→ 存放到「受信任的根证书颁发机构」；"+
 				"iOS/macOS 装同一份 CA 的描述文件。不装 CA 时客户端会报服务器证书不受信任",
 			"客户端新建连接（都用系统自带客户端，不用装第三方软件）："+
@@ -379,7 +383,7 @@ func BuildPlan(req Request) (*Plan, error) {
 			"落盘 /etc/swanctl/swanctl.conf（见 files）",
 			"swanctl --load-all（或 systemctl restart strongswan）",
 			"放行 UDP 500 与 IP 协议 50（ESP）；两端都开 forceencaps=yes 后方可改用 udp 4500",
-			"开启转发与 SNAT：iptables -t nat -A POSTROUTING -s "+pool.CIDR+" -j MASQUERADE",
+			snatStep(pool.CIDR),
 		)
 		plan.Warnings = append(plan.Warnings,
 			"配置里已经是 forceencaps=yes（NAT-T），客户端必须也支持才走 UDP 4500；老设备可能只发原生 ESP",
@@ -400,20 +404,16 @@ func BuildPlan(req Request) (*Plan, error) {
 		plan.Steps = append(plan.Steps,
 			"给 /var/log/accel-ppp 配 logrotate（长期运行不轮转会写满磁盘）："+
 				"printf '/var/log/accel-ppp/*.log {\\n daily\\n rotate 7\\n compress\\n missingok\\n}\\n' > /etc/logrotate.d/accel-ppp")
-		// 会话上报脚本：后台的「在线客户端」就是靠它把 accel-ppp 的会话与流量送回来
-		plan.Files = append(plan.Files, accountingFiles(p.Name, req.ReportURL, req.ReportKey)...)
+		// 在线客户端由 nps 直接采集（[cli] + accel-cmd + sysfs），不再让边界机跑上报脚本：
+		// accel-ppp 的 ip-up 只给 PEERNAME / CALLING_SID，拿不到接口名与分配地址，
+		// 而且 ip-up 只能写全局段，多协议共用一份配置时区分不出协议名。
 		plan.Steps = append(plan.Steps,
-			"落盘 "+upScriptPath+" 与 "+downScriptPath+"，chmod +x 两个脚本；[pppd-compat] 段的 ip-up / ip-down 已指向它们")
-		if strings.TrimSpace(req.ReportURL) != "" && strings.TrimSpace(req.ReportKey) != "" {
-			// 后台已经把访问地址与 api_key 填进脚本，这一步只剩「能不能连通」要确认
-			plan.Steps = append(plan.Steps,
-				"上报地址与 api_key 已写进脚本，落盘即可用；只需确认边界机能访问 "+strings.TrimRight(strings.TrimSpace(req.ReportURL), "/"))
-		} else {
-			plan.Steps = append(plan.Steps,
-				"上报要凭 api_key：后台「系统设置」生成一个后，把脚本里的 NPS_API / NPS_KEY 改成实际地址与密钥"+
-					"（地址要能被边界机访问到，不要写 127.0.0.1）")
+			"在线客户端不用你配：配置里的 [cli] 段（只监听 127.0.0.1:2001）让 nps 能直接读会话表，"+
+				"重启守护进程后「在线客户端」页就会显示账号、协议、地址与流量")
+		if strings.TrimSpace(req.ReportURL) != "" || strings.TrimSpace(req.ReportKey) != "" {
 			plan.Warnings = append(plan.Warnings,
-				"上报脚本里的 NPS_API / NPS_KEY 仍是占位值，不改的话后台看不到在线客户端（会话上报会 401）")
+				"本次已不再使用上报脚本：边界机与 nps 同机时不需要 NPS_API / NPS_KEY，"+
+					"只有守护进程装在另一台机器时才需要外部上报")
 		}
 	}
 	if p.Backend == "strongSwan" {
@@ -493,6 +493,19 @@ func installStep(direct bool, backend string) string {
 		return "在 nps 所在这台服务器上安装 " + backend + "（它自己就是出口，不再需要额外的边界机）"
 	}
 	return "在边界机安装 " + backend
+}
+
+// snatStep 是手工部署时的转发 + SNAT + MSS 钳制。
+//
+// MSS 钳制不能漏：实机验证过，accel-pppd 建的 ppp0 是 1396 字节，而 Windows 按 1400
+// 发包，1397~1400 的 TLS 握手包在服务端被静默丢弃——现象是能拨上、能 ping 通网关、
+// 网页却一直转圈，用户只会说「连上了但没网」。一键部署已经把这三条落成开机单元，
+// 这里给的是同样的内容，供不用一键部署的人照抄。
+func snatStep(cidr string) string {
+	return "开启转发 + SNAT + MSS 钳制（三者缺一个都表现为「连上了但上不了网」）：" +
+		"sysctl -w net.ipv4.ip_forward=1 && " +
+		"iptables -t nat -A POSTROUTING -s " + cidr + " -j MASQUERADE && " +
+		"iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu"
 }
 
 // accelInstallSteps 给出 accel-ppp 的安装三步。

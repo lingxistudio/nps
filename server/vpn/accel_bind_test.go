@@ -17,7 +17,7 @@ func TestAccelConfSplitsBindAndPort(t *testing.T) {
 	pool := poolSpec{CIDR: "10.8.0.0/24", GW: "10.8.0.1", From: "10.8.0.2", To: "10.8.0.254"}
 	cert := certPair{CertFile: "/etc/accel-ppp/sstp.pem", KeyFile: "/etc/accel-ppp/sstp.key"}
 
-	conf := accelConfig(p, pool, []string{"8.8.8.8"}, cert, DefaultTarget(443), false)
+	conf := accelConfig(p, pool, []string{"8.8.8.8"}, cert, DefaultTarget(443), "")
 	if strings.Contains(conf, "bind=127.0.0.1:") {
 		t.Fatalf("bind 不能带端口，accel-pppd 会把它当非法地址退回 INADDR_ANY:\n%s", conf)
 	}
@@ -29,7 +29,7 @@ func TestAccelConfSplitsBindAndPort(t *testing.T) {
 	}
 
 	// 直连时不写 bind / port：由守护进程用协议默认端口
-	plain := accelConfig(p, pool, []string{"8.8.8.8"}, cert, "", false)
+	plain := accelConfig(p, pool, []string{"8.8.8.8"}, cert, "", "")
 	if strings.Contains(plain, "bind=") || strings.Contains(plain, "port=") {
 		t.Fatalf("bind 为空时不该出现 bind / port 行:\n%s", plain)
 	}
@@ -42,7 +42,7 @@ func TestAccelConfSSTPUsesRealOptionNames(t *testing.T) {
 	p := mustLookup(t, "sstp")
 	pool := poolSpec{CIDR: "10.8.0.0/24", GW: "10.8.0.1", From: "10.8.0.2", To: "10.8.0.254"}
 	cert := certPair{CertFile: "/etc/accel-ppp/sstp.pem", KeyFile: "/etc/accel-ppp/sstp.key"}
-	conf := accelConfig(p, pool, nil, cert, "", false)
+	conf := accelConfig(p, pool, nil, cert, "", "")
 
 	for _, want := range []string{"accept=ssl\n", "ssl-pemfile=/etc/accel-ppp/sstp.pem\n", "ssl-keyfile=/etc/accel-ppp/sstp.key\n"} {
 		if !strings.Contains(conf, want) {
@@ -61,7 +61,7 @@ func TestAccelConfSSTPUsesRealOptionNames(t *testing.T) {
 func TestAccelConfAllowsAnyClientSource(t *testing.T) {
 	p := mustLookup(t, "pptp")
 	pool := poolSpec{CIDR: "10.8.0.0/24", GW: "10.8.0.1", From: "10.8.0.2", To: "10.8.0.254"}
-	conf := accelConfig(p, pool, nil, certPair{}, "", false)
+	conf := accelConfig(p, pool, nil, certPair{}, "", "")
 
 	if !strings.Contains(conf, "[client-ip-range]\n0.0.0.0/0\n") {
 		t.Fatalf("缺少放行任意来源的 [client-ip-range]:\n%s", conf)
@@ -73,7 +73,7 @@ func TestAccelConfAllowsAnyClientSource(t *testing.T) {
 func TestAccelConfDoesNotInlineAccounts(t *testing.T) {
 	p := mustLookup(t, "pptp")
 	pool := poolSpec{CIDR: "10.8.0.0/24", GW: "10.8.0.1", From: "10.8.0.2", To: "10.8.0.254"}
-	conf := accelConfig(p, pool, nil, certPair{}, "", true)
+	conf := accelConfig(p, pool, nil, certPair{}, "", accelCLIDefaultPassword)
 
 	if strings.Contains(conf, "=*") {
 		t.Fatalf("配置里不该内联账号:\n%s", conf)
@@ -81,9 +81,18 @@ func TestAccelConfDoesNotInlineAccounts(t *testing.T) {
 	if !strings.Contains(conf, "chap-secrets="+accelSecretsPath+"\n") {
 		t.Fatalf("[chap-secrets] 段必须指向 %s:\n%s", accelSecretsPath, conf)
 	}
-	// 开了记账才挂 pppd-compat，且路径要指向真实脚本
-	if !strings.Contains(conf, "[pppd-compat]") || !strings.Contains(conf, "ip-up="+upScriptPath) {
-		t.Fatalf("记账开启时缺少 [pppd-compat] 段:\n%s", conf)
+	// 后台要靠 [cli] 才能读到会话表：没有这一段，accel-cmd 连不上，
+	// 页面上的「在线客户端」永远是 0（实机验证过，比上报脚本可靠）
+	if !strings.Contains(conf, "[cli]\ntcp="+accelCLIDefaultAddr+"\n") {
+		t.Fatalf("[cli] 段必须监听 %s，否则采集不到在线会话:\n%s", accelCLIDefaultAddr, conf)
+	}
+	if !strings.Contains(conf, "password="+accelCLIDefaultPassword+"\n") {
+		t.Fatalf("[cli] 段缺少 password:\n%s", conf)
+	}
+	// ip-up / ip-down 这套上报已经证明取不到变量（accel 只给 PEERNAME/CALLING_SID），
+	// 不能再生成指向脚本的配置，否则用户会以为上报是通的
+	if strings.Contains(conf, "ip-up=") || strings.Contains(conf, "[pppd-compat]") {
+		t.Fatalf("不该再生成上报脚本挂载:\n%s", conf)
 	}
 	if !strings.Contains(conf, "\nchap-secrets\n") {
 		t.Fatalf("[modules] 里必须启用 chap-secrets 模块，否则账号文件不会被读:\n%s", conf)

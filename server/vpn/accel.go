@@ -74,17 +74,17 @@ func splitBind(bind string, defPort int) (string, int) {
 }
 
 // accelConfig 单协议入口，给「只看这一个协议」的调用与测试用
-func accelConfig(p Protocol, pool poolSpec, dns []string, cert certPair, bind string, accounting bool) string {
-	return accelConfigFor([]accelSection{{Name: p.Name, Bind: bind}}, pool, dns, cert, accounting)
+func accelConfig(p Protocol, pool poolSpec, dns []string, cert certPair, bind, cliPassword string) string {
+	return accelConfigFor([]accelSection{{Name: p.Name, Bind: bind}}, pool, dns, cert, cliPassword)
 }
 
 // accelConfigFor 生成 accel-pppd 配置（可含多个 ctrl 段）。
 //
-// 每一项都对应实机验证过的一份可用配置：模块清单里少写 chap-secrets 会认证失败，
-// 少写 pppd-compat 会话上报不生效；SSTP 不写 accept=ssl 就压根不走 TLS；
-// 证书选项叫 ssl-pemfile / ssl-keyfile（不是 ssl-cert / ssl-key）；
-// 缺 [client-ip-range] 时 accel-pppd 会在启动日志里警告并拒绝所有接入。
-func accelConfigFor(sections []accelSection, pool poolSpec, dns []string, cert certPair, accounting bool) string {
+// 每一项都对应实机验证过的一份可用配置：模块清单里少写 chap-secrets 会认证失败；
+// SSTP 不写 accept=ssl 就压根不走 TLS；证书选项叫 ssl-pemfile / ssl-keyfile
+// （不是 ssl-cert / ssl-key）；缺 [client-ip-range] 时 accel-pppd 会在启动日志里
+// 警告并拒绝所有接入；缺 [cli] 则后台采集不到在线客户端。
+func accelConfigFor(sections []accelSection, pool poolSpec, dns []string, cert certPair, cliPassword string) string {
 	var b strings.Builder
 	b.WriteString("# 由 nps 生成：accel-pppd 服务端配置，落盘到 " + accelConfPath + "\n")
 	b.WriteString("# PPP 的 MTU/MRU 留 1400，给 GRE/UDP/TLS 封装留出余量；改小会让部分客户端协商失败\n\n")
@@ -154,14 +154,12 @@ func accelConfigFor(sections []accelSection, pool poolSpec, dns []string, cert c
 	fmt.Fprintf(&b, "gw-ip-address=%s\n", pool.GW)
 	fmt.Fprintf(&b, "chap-secrets=%s\n\n", accelSecretsPath)
 
-	if accounting {
-		// 上报脚本自己会 fork 到后台，这里只挂路径；accel-ppp 等脚本返回才继续建立会话，
-		// 脚本里因此不能有阻塞调用
-		b.WriteString("[pppd-compat]\n")
-		b.WriteString("verbose=0\n")
-		fmt.Fprintf(&b, "ip-up=%s\n", upScriptPath)
-		fmt.Fprintf(&b, "ip-down=%s\n", downScriptPath)
-		b.WriteString("log-file=/var/log/accel-ppp/pppd-compat.log\n\n")
+	// [cli] 是后台采集在线客户端的唯一入口：accel-cmd 从这里读会话表。
+	// 只监听回环——它没有 TLS，暴露到公网等于把 PPP 会话管理权交出去。
+	if cliPassword != "" {
+		b.WriteString("[cli]\n")
+		b.WriteString("tcp=" + accelCLIDefaultAddr + "\n")
+		fmt.Fprintf(&b, "password=%s\n\n", cliPassword)
 	}
 
 	b.WriteString("[log]\n")

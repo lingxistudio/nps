@@ -1595,6 +1595,10 @@
 		<zh-CN>校验监听</zh-CN>
 		<en-US>Verify listener</en-US>
 	</lang>
+	<lang id="word-vpndeploystepnetwork">
+		<zh-CN>开启转发与 MSS 钳制</zh-CN>
+		<en-US>Enable forwarding and MSS clamp</en-US>
+	</lang>
 	<lang id="word-vpnservicestart">
 		<zh-CN>启用</zh-CN>
 		<en-US>Enable</en-US>

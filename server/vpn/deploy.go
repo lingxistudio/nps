@@ -193,7 +193,7 @@ func (c deployCommand) show() string { return strings.Join(c.Args, " ") }
 func DeployStepKeys() []string {
 	return []string{
 		"check", "install", "deps", "source", "configure",
-		"build", "installbin", "unit", "config", "load", "start", "verify",
+		"build", "installbin", "unit", "config", "load", "start", "network", "verify",
 	}
 }
 
@@ -228,6 +228,10 @@ func buildDeploySteps(env HostEnv) []DeployStep {
 	}
 	if env.Systemd {
 		steps = append(steps, DeployStep{Key: "start", State: StepPending})
+	}
+	if env.Backend == "accel-ppp" {
+		// 网络放行与 MSS 钳制：不做这一步客户端能拨上但上不了网
+		steps = append(steps, DeployStep{Key: "network", State: StepPending})
 	}
 	steps = append(steps, DeployStep{Key: "verify", State: StepPending})
 	return steps
@@ -340,7 +344,33 @@ func runDeploy(id string, env HostEnv, files []ConfigFile) {
 		skip("start", "no systemd on this host")
 	}
 
-	// 6. 校验：装完必须真的在听，否则前面全白做
+	// 6. 网络：转发、SNAT、MSS 钳制。
+	// 实机验证过：缺这一段时客户端能拨上、能拿到地址，但打不开网页——
+	// PPP 接口 MTU 是 1396，Windows 按 1400 发包，1397~1400 的 TLS 包被静默丢弃；
+	// 而且没有 MASQUERADE 时内网地址出不去。
+	if env.Backend == "accel-ppp" {
+		if cidr := poolCIDRFromFiles(files); cidr != "" {
+			if _, err := writeBackendFiles(env, vpnNetworkFiles(cidr)); err != nil {
+				fail("network", err.Error(), "")
+				return
+			}
+			if env.Systemd {
+				run("network", deployCommand{Args: []string{"systemctl", "daemon-reload"}})
+				if _, ok := run("network", deployCommand{Args: []string{"systemctl", "enable", "--now", vpnNetUnitName}}); !ok {
+					return
+				}
+				setStep("network", StepOK, "forwarding + SNAT "+cidr+" + MSS clamp applied at boot", "")
+			} else {
+				if _, ok := run("network", deployCommand{Args: []string{"/bin/sh", vpnNetScriptPath}}); !ok {
+					return
+				}
+			}
+		} else {
+			skip("network", "no [ip-pool] in generated config")
+		}
+	}
+
+	// 7. 校验：装完必须真的在听，否则前面全白做
 	after := InspectBackend(protocol)
 	switch {
 	case after.Installed && after.Active:
@@ -470,21 +500,48 @@ func packageInstallArgs(pkg string) []string {
 
 // writeBackendConf 把配置写到守护进程的路径。
 // 原文件先备份成 .bak：用户可能已经手工调过，覆盖后要能找回来。
-// listeningPorts 列出与 VPN 相关的监听端口，写进 verify 那一步。
+// listeningPorts 列出本机守护进程真正在听的 VPN 端口，写进 verify 那一步。
 // 「服务是 active 但没在听」是这类守护进程最常见的假成功。
+// 输出带上进程名：500/4500 平时是 strongSwan 的 charon 在听，只写端口会让人
+// 以为 IKEv2 也归 accel-pppd 管（accel-pppd 根本不做 IKEv2）。
 func listeningPorts() string {
-	out, err := runCommand([]string{"sh", "-c", "ss -lntup 2>/dev/null | awk 'NR>1{print $1\"/\"$5}'"})
+	out, err := runCommand([]string{"sh", "-c", "ss -lntup 2>/dev/null | tail -n +2 | awk '{print $1\"\\t\"$5\"\\t\"$7}'"})
 	if err != nil || strings.TrimSpace(out) == "" {
 		return "unknown"
 	}
 	var keep []string
 	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		fields := strings.Split(l, "\t")
+		if len(fields) < 2 {
+			continue
+		}
+		proto, addr := strings.TrimSpace(fields[0]), strings.TrimSpace(fields[1])
+		proc := ""
+		if len(fields) > 2 {
+			proc = strings.TrimSpace(fields[2])
+		}
+		owner := ""
+		switch {
+		case strings.Contains(proc, "accel-pppd"):
+			owner = "accel-pppd"
+		case strings.Contains(proc, "charon"):
+			owner = "charon"
+		case strings.Contains(proc, "swanctl"):
+			owner = "strongswan"
+		default:
+			continue
+		}
+		matched := false
 		for _, p := range []string{":1723", ":1701", ":500", ":4500", ":1443", ":443"} {
-			if strings.HasSuffix(strings.TrimSpace(l), p) || strings.Contains(l, p+" ") {
-				keep = append(keep, strings.TrimSpace(l))
+			if strings.HasSuffix(addr, p) {
+				matched = true
 				break
 			}
 		}
+		if !matched {
+			continue
+		}
+		keep = append(keep, proto+"/"+addr+" ("+owner+")")
 	}
 	if len(keep) == 0 {
 		return "no vpn port listening"

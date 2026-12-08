@@ -552,7 +552,7 @@ func TestServiceStoreRejectsOwnPort(t *testing.T) {
 		t.Fatal("port 443 collides with https_proxy_port and must be rejected")
 	}
 	// 提示必须给出能直接照做的两条路：换个端口（并说明换哪个），或把占用它的配置留空
-	for _, want := range []string{"443", "https_proxy_port", "1443", "留空"} {
+	for _, want := range []string{"443", "https_proxy_port", "留空", "固定连 443"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("error should mention %q: %v", want, err)
 		}

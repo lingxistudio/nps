@@ -180,7 +180,7 @@ func TestOwnPortConflictGivesTwoWayOut(t *testing.T) {
 	if msg == "" {
 		t.Fatal("port 443 must conflict with https_proxy_port")
 	}
-	for _, want := range []string{"443", "https_proxy_port", "1443", "留空"} {
+	for _, want := range []string{"443", "https_proxy_port", "留空", "固定连 443"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("conflict message should mention %q: %s", want, msg)
 		}

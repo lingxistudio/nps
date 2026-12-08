@@ -1328,3 +1328,84 @@ IKEv2（EAP）仍拨不通。以下事实全部拿一手材料核过，不是凭
 **未验证**：Windows 自带 IKEv2 客户端的 EAP 凭据在非交互环境下无法注入
 （`rasdial` 报 703），所以 IKEv2 只验到 `IKE_SA_INIT`，没做完整 EAP 认证与
 隧道建立；SSTP / PPTP 也只到协议握手层，没有用真实客户端完整拨号上网。
+## 0.40.0 服务端 VPN 真机可用性：采集改主动拉取、部署补 MSS 钳制
+
+这一版全部来自 `156.238.229.201` 上的真实拨号验证，不是推演。
+
+### 会话上报改为主动采集
+
+原来的做法是让 accel-ppp 在会话上下线时跑 `ip-up` / `ip-down` 脚本，把会话 POST 回
+`/api/v1/vpn/sessions`。实机一验就散：
+
+- accel-ppp 传给脚本的环境变量只有 `PEERNAME`、`CALLING_SID`、`CALLED_SID`，
+  **没有 `IFNAME`、没有分配地址**；脚本按 `USER` / `IFNAME` / `IP` / `PEER_ADDR` 取值
+  全是空串，`report()` 第一句 `[ -z "$USER_NAME" ] && return 0` 直接返回，
+  所以「在线客户端」永远是 0；
+- `ip-up` 只认 `[ppp]` 全局段：写进 `[pptp]` 会被静默忽略（实测标记脚本一次没执行），
+  一份配置带多个协议时根本区分不出协议名；
+- 会话信息在 argv 里（`$1` 接口、`$4` 网关、`$5` 分配地址、`$6` 客户端公网 IP），
+  下线时才给 `BYTES_RCVD` / `BYTES_SENT`。
+
+现在由 nps 主动拉：
+
+- `server/vpn/collector.go`：每 10 秒执行 `accel-cmd show sessions`，取
+  `ifname / username / calling-sid / ip / type / state`，`type` 就是协议名（`pptp`、`sstp`）；
+- 流量直接读 `/sys/class/net/<ifname>/statistics/{rx,tx}_bytes`（同机，不用脚本）；
+- 会话消失时补一条 `closed`，把最后采到的字节数并进账号累计；
+- `[cli]` 的地址与密码从 `accel-ppp.conf` 读，不另存一份——一键部署、手工改配置、
+  换端口之后永远对得上；
+- 缓存凭据在 `accel-cmd` 失败时立即失效：部署重写 `[cli]` 密码后，否则会一直用坏密码
+  重试，页面永远显示 0 个在线（实测踩到，`TestCollectorReloadsCLIAfterFailure` 锁住）。
+
+生成配置里随之**不再写 `ip-up` / `[pppd-compat]`**，改为写 `[cli]`（只监听
+`127.0.0.1:2001`）。`accounting.go` 整个删除。
+
+### 部署补「网络」步骤：转发 + SNAT + MSS 钳制
+
+实机表现是「能拨上、能 ping 通网关、网页一直转圈」。原因有两层：
+
+- 没有 `net.ipv4.ip_forward` 与 `MASQUERADE` 时内网地址出不去；
+- accel-pppd 建的 `ppp0` MTU 是 **1396**，Windows 按 **1400** 发包，
+  1397~1400 的 TLS 包在服务端被静默丢弃。实测 `ping -f -l 1372` 通过、`1380` 就
+  「需要拆分」，而 `ppp0` 无论配置里写 `mtu=1400` 还是 `1404`，内核侧都是 1396
+  （accel-pppd 自己扣了 4 字节），所以只能靠 **MSS 钳制**让客户端自己收敛。
+
+一键部署新增 `network` 步骤，落三个文件并 `systemctl enable --now nps-vpn-net.service`：
+`/etc/sysctl.d/99-nps-vpn.conf`、`/usr/local/bin/nps-vpn-net.sh`、
+`/etc/systemd/system/nps-vpn-net.service`。规则写成开机单元而不是直接 `iptables`，
+省掉再装 `iptables-persistent`。手工部署的步骤文本换成 `snatStep()`，
+同时给出这三条命令。
+
+### SSTP 只能用 443
+
+Windows / iOS / Android 自带的 SSTP 客户端**固定连 443**，界面上没有端口设置项。
+实测服务端听在 1443 时，Windows 报「远程计算机拒绝连接」；把 `[sstp] port=443`
+并且让 nps 把 443 让出来（`https_proxy_port` 留空）之后，5 秒拨通。
+
+因此 `ownPortConflict` 对 `sstp` + 443 不再建议「改成 1443」——照做客户端根本连不上；
+只给一条路：把占用 443 的那项配置留空。计划里另加两条警告：SSTP 客户端固定 443、
+自签证书必须带 `serverAuth`（缺了 Windows 报 `0x800B0109`）。
+
+`listeningPorts()` 的 verify 输出带上进程名，避免把 strongSwan charon 占着的
+UDP 500/4500 算到 accel-pppd 头上。
+
+### 真机验证（公网，Windows Server 2025 客户端）
+
+- **PPTP**：`rasdial` 拨号成功，分到 `192.168.100.6`，默认路由指向隧道，
+  IPv4 出口变成 `156.238.229.201`；补 MSS 钳制前 `https://www.baidu.com` 25 秒超时，
+  补上之后 baidu / github / ipify 全部 `200`，1MB 下载 164KB/s、5MB 下载 143KB/s
+- **SSTP**：证书换成带 `serverAuth` 的之后，Windows `rasdial` 5 秒拨通，
+  分到 `192.168.100.2`，3MB 下载 1.7MB/s
+- **采集**：两种协议都能显示——`protocol: pptp` / `protocol: sstp`、`user: admin`、
+  `client_ip: 59.58.246.134`、`vpn_ip`、`rx/tx` 与实测流量吻合
+- **一键部署**：页面触发后 `check`/`unit` skip、`config` 写配置与 chap-secrets、
+  `start` 重启、`network` 显示「forwarding + SNAT 192.168.100.0/24 + MSS clamp applied at boot」、
+  `verify` 报 `tcp/0.0.0.0:443 (accel-pppd)`
+- **多协议共存**：启用 PPTP 再部署后，同一份配置里 `[pptp]`、`[sstp]`、`[cli]` 并存，
+  1723 与 443 同时监听
+
+**未验证**：Windows 自带 IKEv2 客户端的 EAP 凭据在非交互环境注入不了（`rasdial` 报 703），
+IKEv2 仍只到 `IKE_SA_INIT`；macOS / iOS / Android 客户端没实测；
+`nps-vpn-net.service` 的开机重放只在 `systemctl enable --now` 层面验证，没重启机器。
+
+---
