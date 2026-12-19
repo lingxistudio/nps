@@ -1409,3 +1409,157 @@ IKEv2 仍只到 `IKE_SA_INIT`；macOS / iOS / Android 客户端没实测；
 `nps-vpn-net.service` 的开机重放只在 `systemctl enable --now` 层面验证，没重启机器。
 
 ---
+
+## 0.41.0 Antigravity 反代：Google 账号一键登录
+
+**背景**：参考 lbjlaq/Antigravity-Manager，让 nps 的 AI 反代除了 Gemini API key 之外，
+还能用 Google 账号登录后直接走 Antigravity（cloudcode-pa v1internal）上游。
+
+### 协议
+
+从参考实现（`.codels/agref`）里取出并核对的三条硬事实：
+
+- 请求必须是信封形态：`{"project","requestId","request","model","userAgent"}`，
+  裸 `{contents, generationConfig}` 会被上游回 `400 Unknown name "contents"`
+- 响应外面还包一层 `{"response": ...}`，流式每块也是
+- 出站 UA 必须是 `antigravity/hub/<ver> (aidev_client; os_type=...; arch=amd64; cl=...)`，
+  版本号低于官方基线会 403
+
+`requestId` 的形状 `agent/<16hex>/<unix ms>/<8hex>/0`，与官方 SDK 一致。
+
+### 实现
+
+- `server/aiproxy/antigravity.go`（新）：账号表（`conf/antigravity_accounts.json`，0600）、
+  OAuth 授权码流程（`access_type=offline` + `prompt=consent` 才拿得到 refresh_token）、
+  token 刷新（提前 5 分钟、401 时强制刷一次重试）、`loadCodeAssist` 取 project、
+  `fetchAvailableModels` 取模型清单、`Call()` 发信封并回传原始响应
+- 登录回调：默认在 `127.0.0.1:14540` 起监听（`ai_proxy_ag_callback_port`），
+  同机部署时点完授权即完成；服务器部署时页面给粘贴框，`CompleteLogin` 同时接受
+  裸 code、整条回调 URL、`code=..&state=..` 三种输入，带 state 就校验
+- `server/aiproxy/proxy.go`：有账号时 `authorize` 不再要求 `ai_proxy_key`；
+  `callModel` 走 Antigravity；`unwrapAgResponse` 统一剥掉 `response` 层（对 Gemini
+  官方响应是恒等变换）；`/v1/models` 直接返回账号模型清单
+- `web/controllers/ai.go`：`AgLoginStart` / `AgLoginComplete` / `AgLogout` / `AgStatus`
+- `web/views/ai/index.html`：Antigravity 面板（账号表 + 一键登录 + 粘贴框）
+- `conf/nps.conf`：`ai_proxy_antigravity=on`、`ai_proxy_ag_callback_port=14540`
+
+### 验证
+
+- 单测 11 个：信封字段与 `requestId` 形状、`response` 层剥离（包了/没包两种）、
+  三种回调输入解析、模型兜底（gpt-4o → flash 档、claude-* 透传）、
+  账号表落盘/重载/带 BOM/删除、完整登录（假 Google：token+userinfo+loadCodeAssist+
+  fetchAvailableModels）、缺 refresh_token 的报错、`Call` 发信封并带官方 UA、
+  401 后刷新重试（恰好一次）、无账号时的错误
+- 真实进程（`web_port=18221`, `ai_proxy_port=18222`, `ai_proxy_antigravity=on`）：
+  - `/ai/index` 200，含 Antigravity 面板与登录按钮，无 `Missing language string`
+  - `POST /ai/agloginstart` 返回的授权地址带 `client_id`、`state`、
+    `access_type=offline`、`redirect_uri=http://localhost:14540/oauth-callback`
+  - 用伪造的 code 调 `/ai/aglogincomplete`，nps 真的打到了 Google：
+    返回 `token exchange failed: invalid_grant Malformed auth code.`
+  - 预置账号文件后：页面显示账号行与删除按钮；`/v1/models` 在**没有 ai_proxy_key**
+    的情况下返回该账号的两个模型；`/ai/aglogout` 后账号清空；无账号无 key 时
+    401 并在消息里点出「可以在 AI 反代页登录 Google 账号」
+
+**未验证**：真实 Google 账号的完整授权（本机到 `accounts.google.com` 与
+`cloudcode-pa.googleapis.com` 不通，只能用伪造 code 证明 token 端点可达）；
+`fetchAvailableModels` 返回的真实模型清单形状（假上游按参考实现的字段名构造）。
+
+## 0.41.1 Antigravity 模型清单修复 + 后台设置凭据 + 登录状态
+
+**问题一（获取不到可用模型）**：`v1internal:fetchAvailableModels` 响应里的 `models`
+是**以模型 id 为键的对象**，不是数组。0.41.0 按 `[]struct{Id}` 解析，每次解都失败 →
+`acc.Models` 永远为空 → `/v1/models` 回退到 Gemini 官方端点、账号登录后仍拿不到模型。
+
+- 新增 `parseAvailableModels`：`models` 同时兼容对象与数组；可用集合优先取
+  `agentModelSorts` / `imageGenerationModelIds` / `tieredModelIds`，都没有才退回
+  `models` 的键；`disabled:true`、id 含 `-disabled`、以及 `deprecatedModelIds` 里的都剔除
+- `fetchModels` 改为返回 error，失败原因记进 `modelsErr`，页面直接显示
+- 新增 `RefreshModels`（立即重拉、落盘）与 `EnsureModels`（`/v1/models` 遇到空清单时
+  补拉，60 秒冷却，避免被客户端每个请求打穿）
+- 端点顺序按参考实现改为 `daily` → `daily.sandbox`（prod 早已从推理端点移除）
+
+**问题二（网页上没地方设 API Key）**：`ai_proxy_key` 只能手改 nps.conf 重启。
+
+- 新增 `POST /ai/saveauth`：写 `ai_proxy_key` / `ai_proxy_token` / `ai_proxy_allow_ip`
+  到 nps.conf，并立即热更新到运行中的代理（`Proxy.UpdateAuth`，读写锁保护，
+  请求路径改读 `authState()`，避免与热更新竞态）
+- 语义：输入框**留空 = 不改**，勾「清除」才写空，避免改白名单时顺手清掉 key
+- 配置校验放宽：只配 `ai_proxy_token` 不配 `ai_proxy_key` 现在是合法组合
+  （上游凭据走 Antigravity 账号或客户端自带 key），旧规则会在启动时直接拒绝
+- 页面新增「访问凭据」面板（三个输入框 + 保存 + 状态提示）
+
+**问题三（看不到账号登录状态）**
+
+- `AgAccountView` 新增 `Status` / `StatusHint`：`ok` 可用、`refresh` 令牌待刷新、
+  `incomplete` 缺 project_id（推理必失败）；新增 `AgManager.Status()` 汇总
+  账号数 / 可用数 / 模型数 / 模型错误
+- 页面新增状态条（已登录 / 未登录、账号数、模型数、可用数）、告警条（模型拉取失败原因）、
+  「刷新模型」按钮、账号表新增「登录状态」列
+
+**验证**：新增 11 个用例（对象/数组形态解析、禁用与 deprecated 剔除、冷却与手动刷新、
+落盘重载、三种账号状态、空表状态、`keepOrSet` / 白名单规整 / 注入拦截 / 写盘回读）。
+真实进程 + HTTP 24 项断言与「预置账号」16 项断言全过：页面 200、无 `Missing language string`、
+保存后 nps.conf 三键落盘且代理立即生效（无令牌 401 / 错令牌 401 / 正确令牌 200）、
+留空不改、勾选才清空、账号状态 JSON 与 HTML 徽章一致、模型为空时
+`/v1/models` 回退返回 18 个别名而不是空数组。
+
+---
+
+## 0.42.0 Antigravity 账号被拒处理 + 下游多 API Key
+
+**问题一（403 Verify your account 被当成「API Key 无效」）**
+
+Google 对某个账号回 `403 {"error":{"message":"Verify your account to continue."}}` 时，
+旧逻辑把它当成令牌问题：先强制刷新令牌重试一次（注定再失败），再把上游的 403 原样
+转给客户端。客户端侧把 401/403 一律显示成「API Key 无效」，于是用户去改自己的 key，
+而真正的原因在上游账号。
+
+- `callWith` 区分两种 401/403：读错误体认出「账号本身被拒」（`agAccountBlockHint`：
+  `Verify your account` / 账号停用 / 地区不可用）→ 直接返回 `agBlockedError`，
+  **不再白刷一次令牌**；其余 403（UA 指纹、模型不可用）原样交回，401 才刷新重试
+- `AgAccount` 新增 `blocked` / `blocked_hint` / `blocked_at` 并落盘；冷却 10 分钟内
+  `pickAccounts` 跳过它。页面账号状态多一档「被 Google 拒绝」，状态条单独计数
+- `Call` 改为多账号：被拒、拉限流（429）都会换下一个账号；全都被拒时返回
+  `agBlockedError`，由 `writeCallError` 用 **502 + `antigravity_account_blocked`**
+  报出去（不用 403，避免客户端说「key 无效」），消息里点名账号与原因、并提示怎么处理
+- 后台新增 `POST /ai/agreset`（页面「重新检查账号」）：清掉被拒标记立刻重试，
+  不必等冷却，也不必重启 nps
+
+**问题二（下游只有一个共享令牌）**
+
+- 新增 `server/aiproxy/keys.go`：`conf/ai_proxy_keys.json`（0600）存多把 key，
+  每把有名称、状态、创建时间、调用次数、最后使用时间；`Verify` 逐把常量时间比较，
+  停用后立刻失效；用量按 1 分钟节流落盘
+- `authorize` 改为「`ai_proxy_token` 或多个启用的 key，任一有效即可」；识别为本服务
+  凭据后不再当上游 Gemini key 用（`x-api-key` 与 `Authorization: Bearer` 两种写法都认）
+- 后台新增 `KeyAdd` / `KeyToggle` / `KeyRemove`；完整 key 只在新增时返回一次，
+  列表只显示头尾。页面新增「下游 API Key」面板：名称与 key 输入框、新增、启停、删除
+- 启动顺序：`StartKeysFromConfig()` 在 `StartFromConfig()` 之前（代理构造时取它）
+
+**验证**：新增 9 个用例（被拒账号换号 + 不再重试 + 状态汇总、全部被拒报原因且只打一次上游、
+`ResetBlocked`、key 生命周期与重启、key 校验、Touch 计数、多 key 鉴权与共享令牌并存、
+列表字段不泄漏明文）。真实进程 + HTTP 断言覆盖：页面渲染、账号被拒徽章与告警条、
+新增/停用/删除 key、停用后立即 401、`/v1/chat/completions` 用 key 正常返回、
+上游 403 verify 时返回 502 与错误码。
+
+---
+
+## 0.42.1 保留 Gemini 思考签名（thought_signature），修工具轮 400
+
+**问题**：用工具调用时上游报 `Function call is missing a thought_signature in functionCall parts`。
+Gemini 3 要求把历史里 `functionCall` part 的 `thoughtSignature` 原样带回，OpenAI 协议没有这个字段，
+我们转换时把它丢了，工具第二轮必然 400。
+
+- 响应侧：`geminiPart` 新增 `thoughtSignature`（同时接 snake_case 的 `thought_signature`）。
+  签名编进 OpenAI 的 `tool_call_id`（`call_<hex>_ts_<base64url>`），不依赖内存缓存、重启不丢；
+  一个工具轮只认一个签名，并且只挂到首个 `functionCall` 上（上游规范：其余 part 必须缺席），
+  签名原本在文本 / 思考 part 上时也一样移到首个函数调用
+- 请求侧：`buildGeminiRequest` 从回传的 `tool_call_id` 解出签名放回首个 `functionCall` part；
+  历史里确实没有签名（旧版本产生的会话、客户端丢了 id）时补官方哨兵
+  `skip_thought_signature_validator`，让请求能过而不是整轮 400
+- `thought: true` 的 part 不再当正文输出（此前思考过程会混进回答）
+
+**验证**：新增 7 个用例，覆盖签名往返（响应 → id → 请求 part）、签名在文本 part 时迁移、
+哨兵兜底、多个 tool_call 只有首个带签名、流式 SSE 的 tool_call id 携带签名、外来 id 安全返回空。
+
+---

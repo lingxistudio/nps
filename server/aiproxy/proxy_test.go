@@ -10,8 +10,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"ehang.io/nps/lib/common"
 )
 
 // fakeGemini 模拟 Gemini 上游，记录收到的路径与请求体，便于断言「翻译成了什么」
@@ -190,7 +188,7 @@ func TestChatCompletionStream(t *testing.T) {
 
 func TestChatCompletionAuth(t *testing.T) {
 	p, _ := newTestProxy(t)
-	p.cfg.Token = "secret-token"
+	p.UpdateAuth(p.cfg.Key, "secret-token", p.cfg.AllowIP)
 	body := `{"messages":[{"role":"user","content":"hi"}]}`
 
 	if rec := doRequest(p, http.MethodPost, "/v1/chat/completions", body, nil); rec.Code != http.StatusUnauthorized {
@@ -208,7 +206,7 @@ func TestChatCompletionAuth(t *testing.T) {
 
 func TestChatCompletionAllowIP(t *testing.T) {
 	p, _ := newTestProxy(t)
-	p.allow = common.NewIPList("10.0.0.0/8")
+	p.UpdateAuth(p.cfg.Key, p.cfg.Token, "10.0.0.0/8")
 	body := `{"messages":[{"role":"user","content":"hi"}]}`
 	rec := doRequest(p, http.MethodPost, "/v1/chat/completions", body, nil)
 	if rec.Code != http.StatusForbidden {
@@ -365,7 +363,7 @@ func TestPassthroughStreamNotBuffered(t *testing.T) {
 // 漏掉校验等于把收费额度挂在公网上。key 与 token 同时存在正是修复前被跳过的组合。
 func TestPassthroughRequiresAuth(t *testing.T) {
 	p, _ := newTestProxy(t)
-	p.cfg.Token = "secret-token"
+	p.UpdateAuth(p.cfg.Key, "secret-token", p.cfg.AllowIP)
 
 	cases := []struct {
 		name   string
@@ -384,7 +382,7 @@ func TestPassthroughRequiresAuth(t *testing.T) {
 		}
 	}
 
-	p.allow = common.NewIPList("10.0.0.0/8")
+	p.UpdateAuth(p.cfg.Key, p.cfg.Token, "10.0.0.0/8")
 	if rec := doRequest(p, http.MethodPost, path, `{"contents":[]}`, cases[2].header); rec.Code != http.StatusForbidden {
 		t.Fatalf("allow_ip ignored on passthrough: status = %d", rec.Code)
 	}
@@ -404,5 +402,65 @@ func TestPassthroughQueryKey(t *testing.T) {
 	}
 	if q := up.lastQuery(); !strings.Contains(q, "key=client-key") {
 		t.Fatalf("query key not relayed: %s", q)
+	}
+}
+
+// 流式工具轮里上游给的思考签名必须随 tool_call id 发给客户端，
+// 客户端回传 id 后签名要原样出现在上游请求的 functionCall part 上。
+func TestStreamToolCallCarriesThoughtSignature(t *testing.T) {
+	const sig = "CiQB-stream-sig"
+	p, up := newTestProxy(t)
+	up.stream = []string{
+		`{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"list_files","args":{"path":"."}},"thoughtSignature":"` + sig + `"}]},"finishReason":"STOP"}]}`,
+	}
+	body := `{"model":"gemini-2.5-flash","stream":true,"messages":[{"role":"user","content":"列目录"}]}`
+	rec := doRequest(p, http.MethodPost, "/v1/chat/completions", body, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	id := ""
+	for _, line := range strings.Split(rec.Body.String(), "\n") {
+		data := strings.TrimPrefix(strings.TrimSpace(line), "data:")
+		if !strings.Contains(data, `"tool_calls"`) {
+			continue
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					ToolCalls []struct {
+						Id string `json:"id"`
+					} `json:"tool_calls"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(data)), &chunk); err != nil {
+			continue
+		}
+		if len(chunk.Choices) > 0 && len(chunk.Choices[0].Delta.ToolCalls) > 0 {
+			id = chunk.Choices[0].Delta.ToolCalls[0].Id
+		}
+	}
+	if id == "" {
+		t.Fatalf("no tool_call id in stream: %s", rec.Body.String())
+	}
+	if got := toolCallSignature(id); got != sig {
+		t.Fatalf("signature in id = %q, want %q", got, sig)
+	}
+
+	// 第二轮：客户端把 id 原样放进 assistant 的 tool_calls，再发工具结果
+	round2 := fmt.Sprintf(`{"model":"gemini-2.5-flash","messages":[
+		{"role":"user","content":"列目录"},
+		{"role":"assistant","tool_calls":[{"id":%q,"type":"function","function":{"name":"list_files","arguments":"{\"path\":\".\"}"}}]},
+		{"role":"tool","tool_call_id":%q,"content":"a.txt"}]}`, id, id)
+	if rec := doRequest(p, http.MethodPost, "/v1/chat/completions", round2, nil); rec.Code != http.StatusOK {
+		t.Fatalf("round2 status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	sent := up.lastBody()
+	if !strings.Contains(sent, `"thoughtSignature":"`+sig+`"`) {
+		t.Fatalf("upstream body lost thoughtSignature: %s", sent)
+	}
+	// 签名只能落在首个 functionCall 上，其余同轮 part 不能带
+	if n := strings.Count(sent, `"thoughtSignature"`); n != 1 {
+		t.Fatalf("thoughtSignature appears %d times: %s", n, sent)
 	}
 }

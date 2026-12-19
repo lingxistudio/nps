@@ -291,17 +291,16 @@ Notes:
 - **Admin page**: listen address, upstream, whether a token is set, total / failed / in flight requests and token usage, plus per request client ip, model, status and duration (refreshed every 5 s).
 - **Port conflicts**: a port that cannot be bound only logs one line; the rest of nps keeps running. Without `ai_proxy_port` nothing is started at all.
 
-#### Can it sign in with a Gemini account instead of an API key?
+#### Can it sign in with a Google account instead of an API key?
 
-No, only API keys are supported. Not because nobody wrote it, but because that path does not hold up:
+Yes — with `ai_proxy_antigravity=on` in `nps.conf` the AI proxy page offers a one-click Google sign-in, and requests then go to the Antigravity upstream (cloudcode-pa v1internal) with that account's OAuth token.
 
-- The Gemini web app and Gemini Code Assist authenticate a personal Google account with OAuth against **private endpoints** such as `cloudcode-pa.googleapis.com`, which is not a public API. Reusing it means copying gemini-cli's client_id, User-Agent and request shape — impersonating an official client.
-- That violates Google's terms, and the endpoints, fields and quotas can change at any time, so an in-tree implementation would break periodically. The quota belongs to a personal subscription; proxying it for several people can trip risk controls and get the account limited.
-- `nps` is a tunnelling tool. Baking a login flow that expires with someone else's client release, and carries terms risk, into the core program is the wrong trade.
+- After signing in `ai_proxy_key` can stay empty: requests use the account token, and the refresh_token lives in `conf/antigravity_accounts.json` (mode 0600)
+- Model names come from the account's own list (`gemini-3.*` / `claude-*` pass through) and `/v1/models` returns that list
+- Clients keep the same `base_url` and `ai_proxy_token`
+- Sign-in uses the Google desktop OAuth flow: the browser lands on `http://localhost:14540/oauth-callback`. On the same machine the callback completes by itself; on a server the page fails to load — copy the whole URL from the address bar and paste it back into the page (or forward port 14540 over ssh)
 
-If you really want to spend a personal subscription, run an OAuth → OpenAI adapter on your own machine and point `ai_proxy_upstream` at it: `nps` only forwards, never signs in, and a dead adapter cannot affect tunnelling. The terms still apply — evaluate that yourself.
-
-The supported route stays an API key: create one in AI Studio (there is a free tier) and put it in `ai_proxy_key`, or point `ai_proxy_upstream` at Vertex AI and authenticate the GCP way.
+This path relies on private endpoints, so it can break when fields or quotas change, and heavy use may trip risk controls — evaluate that yourself. It is optional: the API key route keeps working, and when both are available the account wins.
 
 ### Configuration
 - After the client connects, configure the corresponding penetration service in the web.

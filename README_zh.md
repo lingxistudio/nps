@@ -377,17 +377,16 @@ curl http://nps-host:8081/v1/chat/completions \
 - **后台页**：显示监听地址、上游、是否有令牌、请求总数 / 失败 / 进行中 / token 用量，以及每条请求的来源 IP、模型、状态、耗时（5 秒刷新）。
 - **端口冲突**：绑不上端口只打一行日志，nps 其余功能照常；不配 `ai_proxy_port` 时完全不启动。
 
-#### 能不能用 Gemini 账号登录而不是 API Key
+#### 用 Google 账号登录（Antigravity 上游）
 
-不支持，只认 API Key。原因不是没做，而是这条路本身走不稳：
+除了 API Key，也可以用 Google 账号登录后直接走 Antigravity 的 cloudcode-pa 端点。在 `nps.conf` 里加一行 `ai_proxy_antigravity=on` 重启，然后到后台「AI 反代」页点「一键登录」。
 
-- 网页版 Gemini 与 Gemini Code Assist 用的是个人 Google 账户的 OAuth 登录，落点是 `cloudcode-pa.googleapis.com` 这类**私有端点**，不是公开 API。要复用就得照抄 gemini-cli 的 client_id、User-Agent 与请求形状，等价于把客户端伪装成官方工具。
-- 这违反 Google 的使用条款，端点、字段与配额随时可能调整，内置实现会周期性失效；额度属于个人订阅，代理给多人用还会触发风控，可能导致账户被限制。
-- `nps` 是内网穿透工具，不该把一套会随对方改版而失效、又带条款风险的登录流程焊进主程序。
+- 登录后 `ai_proxy_key` 可以留空：请求用账号的 OAuth 令牌，refresh_token 存在 `conf/antigravity_accounts.json`（权限 0600）
+- 模型名从账号的可用清单里取（`gemini-3.*` / `claude-*` 透传），`/v1/models` 直接返回这份清单
+- 客户端配置不变：同一个 `base_url`、同一个 `ai_proxy_token`
+- 一键登录走 Google 桌面客户端 OAuth：授权后浏览器跳到 `http://localhost:14540/oauth-callback`。nps 在本机时回调会自动完成；在服务器上时页面会显示打不开，把地址栏里那一整条地址复制回页面粘贴即可（也可以 `ssh -L 14540:127.0.0.1:14540` 转发这个端口）
 
-真要用个人订阅额度，做法是在自己机器上单独跑一个 OAuth → OpenAI 的适配层，再把 `ai_proxy_upstream` 指向它——`nps` 只负责转发，不参与登录，适配层哪天失效也不影响穿透功能。同样受上述条款约束，请自行评估。
-
-正规用法仍是 API Key：在 AI Studio 建一个 key（有免费额度）填进 `ai_proxy_key`，或把 `ai_proxy_upstream` 换成 Vertex AI 的地址并按 GCP 方式鉴权。
+这条路依赖对方的私有端点，字段或配额调整时可能失效，用量过高也可能触发风控，请自行评估。它是可选路径：**不影响**用 API Key 的常规用法，两者并存时有账号就优先走账号。
 
 ### 配置
 - 客户端连接后，在web中配置对应穿透服务即可

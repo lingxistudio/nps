@@ -54,6 +54,205 @@ ai_proxy_allow_ip=127.0.0.1,192.168.0.0/16</pre>
     </div>
 
     <div class="row">
+        <div class="col-lg-12">
+            <div class="ibox float-e-margins">
+                <div class="ibox-title">
+                    <h5><i class="fa fa-sliders"></i> <span langtag="word-aiauthsetting"></span></h5>
+                    <div class="ibox-tools"><small class="text-muted" langtag="info-aiauthhint"></small></div>
+                </div>
+                <div class="ibox-content">
+                    <div id="ai-auth-alert" class="alert alert-info" style="display:none"></div>
+                    <div class="row">
+                        <div class="col-md-4 form-group">
+                            <label class="small m-b-xs" langtag="word-aikey"></label>
+                            <input id="ai-key" type="password" class="form-control input-sm" autocomplete="new-password" placeholder="AIza...">
+                            <div class="small text-muted m-t-xs">
+                                {{if .ai_key_set}}<span langtag="word-aikeyset"></span>
+                                {{else}}<span langtag="word-aikeymissing"></span>{{end}}
+                            </div>
+                            <div class="checkbox m-t-xs"><input id="ai-key-clear" type="checkbox"><label for="ai-key-clear" class="small" langtag="word-aiclear"></label></div>
+                        </div>
+                        <div class="col-md-4 form-group">
+                            <label class="small m-b-xs" langtag="word-aitoken"></label>
+                            <input id="ai-token" type="password" class="form-control input-sm" autocomplete="new-password" placeholder="client token">
+                            <div class="small text-muted m-t-xs">
+                                {{if .ai_token_set}}<span langtag="word-aitokenon"></span>
+                                {{else}}<span langtag="word-aitokenoff"></span>{{end}}
+                            </div>
+                            <div class="checkbox m-t-xs"><input id="ai-token-clear" type="checkbox"><label for="ai-token-clear" class="small" langtag="word-aiclear"></label></div>
+                        </div>
+                        <div class="col-md-4 form-group">
+                            <label class="small m-b-xs" langtag="word-aiallowip"></label>
+                            <input id="ai-allow-ip" type="text" class="form-control input-sm" value="{{.ai_allow_ip}}" placeholder="127.0.0.1,10.0.0.0/8">
+                            <div class="small text-muted m-t-xs" langtag="info-aiallowip"></div>
+                        </div>
+                    </div>
+                    <button class="btn btn-primary btn-sm" onclick="saveAuth()"><span langtag="word-aisave"></span></button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row">
+        <div class="col-lg-12">
+            <div class="ibox float-e-margins">
+                <div class="ibox-title">
+                    <h5><i class="fa fa-key"></i> <span langtag="word-aiag"></span></h5>
+                    <div class="ibox-tools">
+                        {{if .ai_ag_on}}<span class="label label-primary" langtag="word-aiagenabled"></span>
+                        {{else}}<span class="label label-default" langtag="word-aiagdisabled"></span>{{end}}
+                    </div>
+                </div>
+                <div class="ibox-content">
+                    {{if not .ai_ag_on}}
+                    <div class="alert alert-warning m-b-none">
+                        <p langtag="info-aiagdisabled"></p>
+                        <pre class="m-b-none">ai_proxy_antigravity=on
+ai_proxy_ag_callback_port=14540</pre>
+                    </div>
+                    {{else}}
+                    <p class="small text-muted" langtag="info-aiagintro"></p>
+                    <div class="m-b-sm">
+                        {{if .ai_ag_ready}}
+                        <span class="label label-success" langtag="word-aiaglogon"></span>
+                        {{else}}
+                        <span class="label label-warning" langtag="word-aiagnoaccount"></span>
+                        {{end}}
+                        <span class="small text-muted m-l-xs">{{len .ai_ag_accounts}} <span langtag="word-aiagacccount"></span></span>
+                        <span class="small text-muted m-l-xs"><span langtag="word-aiagmodelcount"></span> {{.ai_ag_model_count}}</span>
+                        <span class="small text-muted m-l-xs"><span langtag="word-aiagusable"></span> {{.ai_ag_usable}}</span>
+                        {{if .ai_ag_blocked}}<span class="small m-l-xs"><span class="label label-danger">{{.ai_ag_blocked}}</span> <span langtag="word-aiagstblocked"></span></span>{{end}}
+                    </div>
+                    {{if .ai_ag_blocked}}
+                    <div class="alert alert-danger m-b-sm">
+                        <span langtag="info-aiagblocked"></span>
+                        <p class="m-t-sm m-b-none">
+                            <button class="btn btn-warning btn-xs" onclick="agReset()"><span langtag="word-aiagreset"></span></button>
+                        </p>
+                    </div>
+                    {{end}}
+                    {{if .ai_ag_models_error}}
+                    <div class="alert alert-warning m-b-sm">
+                        <span langtag="word-aiagmodelserr"></span>
+                        <code>{{.ai_ag_models_error}}</code>
+                    </div>
+                    {{end}}
+                    <div class="m-b-md">
+                        <button class="btn btn-primary btn-sm" onclick="agLoginStart()"><span langtag="word-aiagloginbtn"></span></button>
+                        <button class="btn btn-white btn-sm" onclick="agRefreshModels()"><span langtag="word-aiagrefreshbtn"></span></button>
+                        <p class="small text-muted m-t-sm m-b-none" langtag="info-aiaglogin"></p>
+                    </div>
+                    <div id="ag-login-panel" style="display:none" class="m-b-md">
+                        <p class="small m-b-xs"><strong langtag="word-aiaglogin"></strong></p>
+                        <p class="m-b-xs"><a id="ag-auth-link" href="#" target="_blank" rel="noreferrer" class="small"></a></p>
+                        <div class="input-group">
+                            <input id="ag-input" type="text" class="form-control input-sm" placeholder="http://localhost:14540/oauth-callback?code=...">
+                            <span class="input-group-btn">
+                                <button class="btn btn-success btn-sm" onclick="agLoginComplete()"><span langtag="word-aiagpastebtn"></span></button>
+                            </span>
+                        </div>
+                    </div>
+                    <table class="table table-striped m-b-none">
+                        <thead>
+                        <tr>
+                            <th langtag="word-aiagemail"></th>
+                            <th langtag="word-aiagstatus"></th>
+                            <th langtag="word-aiagproject"></th>
+                            <th langtag="word-aiagtier"></th>
+                            <th langtag="word-aiagmodels"></th>
+                            <th langtag="word-aiagadded"></th>
+                            <th langtag="word-aiagaction"></th>
+                        </tr>
+                        </thead>
+                        <tbody id="ag-rows">
+                        {{range .ai_ag_accounts}}
+                        <tr>
+                            <td>{{.Email}}</td>
+                            <td title="{{.StatusHint}}">
+                                {{if eq .Status "ok"}}<span class="label label-success" langtag="word-aiagstok"></span>
+                                {{else if eq .Status "refresh"}}<span class="label label-info" langtag="word-aiagstrefresh"></span>
+                                {{else if eq .Status "blocked"}}<span class="label label-danger" langtag="word-aiagstblocked"></span>
+                                {{else}}<span class="label label-danger" langtag="word-aiagstincomplete"></span>{{end}}
+                            </td>
+                            <td class="text-muted small">{{.ProjectId}}</td>
+                            <td class="text-muted small">{{.Tier}}</td>
+                            <td>{{.Models}}</td>
+                            <td class="text-muted small">{{.AddedAt}}</td>
+                            <td><button class="btn btn-white btn-xs" onclick="agLogout('{{.Id}}')"><span langtag="word-aiagremove"></span></button></td>
+                        </tr>
+                        {{else}}
+                        <tr><td colspan="7" class="text-center text-muted" langtag="word-aiagnoaccount"></td></tr>
+                        {{end}}
+                        </tbody>
+                    </table>
+                    {{end}}
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row">
+        <div class="col-lg-12">
+            <div class="ibox float-e-margins">
+                <div class="ibox-title">
+                    <h5><i class="fa fa-key"></i> <span langtag="word-aikeys"></span></h5>
+                    <div class="ibox-tools">
+                        {{if .ai_key_auth_on}}<span class="label label-primary" langtag="word-aikeysauthon"></span>
+                        {{else}}<span class="label label-default" langtag="word-aikeysauthoff"></span>{{end}}
+                    </div>
+                </div>
+                <div class="ibox-content">
+                    <p class="small text-muted" langtag="info-aikeys"></p>
+                    <div class="row m-b-sm">
+                        <div class="col-sm-4">
+                            <input id="ai-key-name" type="text" class="form-control input-sm" placeholder="cursor / friend">
+                        </div>
+                        <div class="col-sm-5">
+                            <input id="ai-key-value" type="text" class="form-control input-sm" placeholder="sk-... (leave empty to generate)">
+                        </div>
+                        <div class="col-sm-3">
+                            <button class="btn btn-primary btn-sm" onclick="keyAdd()"><span langtag="word-aiaddkey"></span></button>
+                        </div>
+                    </div>
+                    <table class="table table-striped m-b-none">
+                        <thead>
+                        <tr>
+                            <th langtag="word-aikeyname"></th>
+                            <th langtag="word-aikeyvalue"></th>
+                            <th langtag="word-aikeystate"></th>
+                            <th langtag="word-aikeyreq"></th>
+                            <th langtag="word-aikeylast"></th>
+                            <th langtag="word-aiagaction"></th>
+                        </tr>
+                        </thead>
+                        <tbody id="ai-keys-rows">
+                        {{range .ai_keys}}
+                        <tr>
+                            <td>{{.Name}}</td>
+                            <td><code>{{.Masked}}</code></td>
+                            <td>
+                                {{if .Enabled}}<span class="label label-success" langtag="word-aiagenabled"></span>
+                                {{else}}<span class="label label-default" langtag="word-aiagdisabled"></span>{{end}}
+                            </td>
+                            <td>{{.Requests}}</td>
+                            <td class="text-muted small">{{.LastUsed}}</td>
+                            <td>
+                                {{if .Enabled}}<button class="btn btn-white btn-xs" onclick="keyToggle('{{.Id}}', 0)"><span langtag="word-aikeydisable"></span></button>
+                                {{else}}<button class="btn btn-white btn-xs" onclick="keyToggle('{{.Id}}', 1)"><span langtag="word-aikeyenable"></span></button>{{end}}
+                                <button class="btn btn-white btn-xs" onclick="keyRemove('{{.Id}}')"><span langtag="word-aiagremove"></span></button>
+                            </td>
+                        </tr>
+                        {{else}}
+                        <tr><td colspan="6" class="text-center text-muted" langtag="word-ainokey"></td></tr>
+                        {{end}}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row">
         <div class="col-lg-3">
             <div class="ibox float-e-margins ly-kpi-card ly-tone-success">
                 <div class="ly-kpi">
@@ -188,6 +387,86 @@ client = OpenAI(base_url="{{.ai_base_url}}",
 <script type="text/javascript">
     $(function () {
         var base = '{{.web_base_url}}';
+        function showAuthAlert(msg) {
+            $('#ai-auth-alert').text(msg).show();
+        }
+        window.saveAuth = function () {
+            var data = {
+                ai_proxy_key: $.trim($('#ai-key').val()),
+                ai_proxy_token: $.trim($('#ai-token').val()),
+                ai_proxy_allow_ip: $.trim($('#ai-allow-ip').val())
+            };
+            if ($('#ai-key-clear').is(':checked')) { data.clear_key = '1'; }
+            if ($('#ai-token-clear').is(':checked')) { data.clear_token = '1'; }
+            $.post(base + '/ai/saveauth', data, function (d) {
+                if (!d || !d.ok) {
+                    alert(d && d.msg ? d.msg : 'failed');
+                    return;
+                }
+                // 写盘成功；代理没启动时只能等重启后才生效，这里说清楚
+                $('#ai-auth-alert').removeClass('alert-warning').addClass('alert-info')
+                    .text(d.applied ? 'saved' : 'saved, restart nps to apply').show();
+                setTimeout(function () { location.reload(); }, 600);
+            }, 'json');
+        };
+        window.agRefreshModels = function () {
+            $.post(base + '/ai/agrefreshmodels', {}, function (d) {
+                if (!d || !d.ok) { alert(d && d.msg ? d.msg : 'failed'); return; }
+                location.reload();
+            }, 'json');
+        };
+        window.agLoginStart = function () {
+            $.post(base + '/ai/agloginstart', {}, function (d) {
+                if (!d || !d.ok) { alert(d && d.msg ? d.msg : 'failed'); return; }
+                $('#ag-auth-link').attr('href', d.auth_url).text(d.auth_url);
+                $('#ag-login-panel').show();
+                window.open(d.auth_url, '_blank');
+            }, 'json');
+        };
+        window.agLoginComplete = function () {
+            var v = $.trim($('#ag-input').val());
+            if (!v) { return; }
+            $.post(base + '/ai/aglogincomplete', {input: v}, function (d) {
+                if (!d || !d.ok) { alert(d && d.msg ? d.msg : 'failed'); return; }
+                location.reload();
+            }, 'json');
+        };
+        window.agLogout = function (id) {
+            if (!confirm('remove ' + id + ' ?')) { return; }
+            $.post(base + '/ai/aglogout', {id: id}, function (d) {
+                if (d && d.ok) { location.reload(); } else { alert(d && d.msg ? d.msg : 'failed'); }
+            }, 'json');
+        };
+        window.agReset = function () {
+            $.post(base + '/ai/agreset', {}, function (d) {
+                if (!d || !d.ok) { alert(d && d.msg ? d.msg : 'failed'); return; }
+                location.reload();
+            }, 'json');
+        };
+        window.keyAdd = function () {
+            var data = {
+                name: $.trim($('#ai-key-name').val()),
+                key: $.trim($('#ai-key-value').val())
+            };
+            if (!data.name) { alert('name is required'); return; }
+            $.post(base + '/ai/keyadd', data, function (d) {
+                if (!d || !d.ok) { alert(d && d.msg ? d.msg : 'failed'); return; }
+                // 完整 key 只在这一次给出，之后页面只显示头尾
+                window.prompt('new key (copy it now, it is shown only once):', d.key);
+                location.reload();
+            }, 'json');
+        };
+        window.keyToggle = function (id, on) {
+            $.post(base + '/ai/keytoggle', {id: id, enabled: on}, function (d) {
+                if (d && d.ok) { location.reload(); } else { alert(d && d.msg ? d.msg : 'failed'); }
+            }, 'json');
+        };
+        window.keyRemove = function (id) {
+            if (!confirm('remove this api key ?')) { return; }
+            $.post(base + '/ai/keyremove', {id: id}, function (d) {
+                if (d && d.ok) { location.reload(); } else { alert(d && d.msg ? d.msg : 'failed'); }
+            }, 'json');
+        };
         function rows(list) {
             if (!list || !list.length) {
                 return '';

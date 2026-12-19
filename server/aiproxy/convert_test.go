@@ -215,12 +215,13 @@ func TestConfigValidate(t *testing.T) {
 	if err := cfg.validate(); err != nil {
 		t.Fatalf("valid config rejected: %v", err)
 	}
-	// token 与透传 key 共用 Authorization 头，这种组合必须提前拒绝
-	bad := testConfig()
-	bad.Key = ""
-	bad.Token = "abc"
-	if err := bad.validate(); err == nil {
-		t.Fatal("token without upstream key should be rejected")
+	// 只配 token 不配上游 key 是合法组合：登录了 Antigravity 账号时上游凭据
+	// 来自账号的 OAuth，客户端只要出示这个令牌。这里锁定它仍然能启动。
+	tokenOnly := testConfig()
+	tokenOnly.Key = ""
+	tokenOnly.Token = "abc"
+	if err := tokenOnly.validate(); err != nil {
+		t.Fatalf("token without upstream key must be accepted: %v", err)
 	}
 	badUpstream := testConfig()
 	badUpstream.Upstream = "example.com"
@@ -269,4 +270,173 @@ func TestStatsSnapshot(t *testing.T) {
 
 func rawJSON(s string) json.RawMessage {
 	return json.RawMessage(s)
+}
+
+// Gemini 3 要求历史里 functionCall part 带着上游给过的 thoughtSignature，
+// 丢了就 400。链路是：响应里的签名 → 编进 tool_call id → 客户端回传 id → 还原到 part。
+func TestThoughtSignatureSurvivesToolRoundTrip(t *testing.T) {
+	const sig = "CiQBcsjK-signature/with+chars=="
+	body := `{"candidates":[{"content":{"role":"model","parts":[` +
+		`{"functionCall":{"name":"default_api:list_files","args":{"path":"."}},"thoughtSignature":"` + sig + `"}]},` +
+		`"finishReason":"STOP"}]}`
+	var g geminiResponse
+	if err := json.Unmarshal([]byte(body), &g); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	out := g.toOpenAI("gemini-3-pro", "chatcmpl-1", 1700000000)
+	if len(out.Choices) != 1 || out.Choices[0].Message == nil || len(out.Choices[0].Message.ToolCalls) != 1 {
+		t.Fatalf("tool call not converted: %+v", out.Choices)
+	}
+	id := out.Choices[0].Message.ToolCalls[0].Id
+	if !strings.HasPrefix(id, "call_") {
+		t.Fatalf("id = %q", id)
+	}
+	if got := toolCallSignature(id); got != sig {
+		t.Fatalf("signature from id = %q, want %q", got, sig)
+	}
+
+	// 客户端按约定把 id 原样回传，转回 Gemini 时签名必须落在同一个 functionCall part 上
+	req := &openAIChatRequest{Messages: []openAIMessage{
+		{Role: "user", Content: rawJSON(`"列一下目录"`)},
+		{Role: "assistant", ToolCalls: []openAIToolCall{{
+			Id: id, Type: "function",
+			Function: openAIToolCallFuncArg{Name: "default_api:list_files", Arguments: `{"path":"."}`},
+		}}},
+		{Role: "tool", ToolCallId: id, Content: rawJSON(`"a.txt"`)},
+	}}
+	gem, err := buildGeminiRequest(req)
+	if err != nil {
+		t.Fatalf("buildGeminiRequest: %v", err)
+	}
+	var callPart *geminiPart
+	for i := range gem.Contents {
+		for j := range gem.Contents[i].Parts {
+			if gem.Contents[i].Parts[j].FunctionCall != nil {
+				callPart = &gem.Contents[i].Parts[j]
+			}
+		}
+	}
+	if callPart == nil {
+		t.Fatal("functionCall part missing")
+	}
+	if callPart.ThoughtSignature != sig {
+		t.Fatalf("thoughtSignature = %q, want %q", callPart.ThoughtSignature, sig)
+	}
+	// 序列化后字段名必须是上游认的 camelCase
+	raw, err := json.Marshal(callPart)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(raw), `"thoughtSignature":"`) {
+		t.Fatalf("part json = %s", raw)
+	}
+}
+
+func TestThoughtSignatureOnTextPartMovesToToolCall(t *testing.T) {
+	// 模型先输出文本（带签名）再调工具：OpenAI 的文本没地方放签名，得移到工具调用上
+	body := `{"candidates":[{"content":{"role":"model","parts":[` +
+		`{"text":"我先看看","thoughtSignature":"sig-on-text"},` +
+		`{"functionCall":{"name":"ls","args":{}}}]},"finishReason":"STOP"}]}`
+	var g geminiResponse
+	if err := json.Unmarshal([]byte(body), &g); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	out := g.toOpenAI("gemini-3-pro", "chatcmpl-2", 1700000000)
+	msg := out.Choices[0].Message
+	if msg.Content != "我先看看" || len(msg.ToolCalls) != 1 {
+		t.Fatalf("message = %+v", msg)
+	}
+	if got := toolCallSignature(msg.ToolCalls[0].Id); got != "sig-on-text" {
+		t.Fatalf("signature = %q", got)
+	}
+}
+
+func TestThoughtPartTextNotShownAsContent(t *testing.T) {
+	body := `{"candidates":[{"content":{"role":"model","parts":[` +
+		`{"text":"内部思考","thought":true,"thoughtSignature":"sig-thought"},` +
+		`{"text":"正文"}]},"finishReason":"STOP"}]}`
+	var g geminiResponse
+	if err := json.Unmarshal([]byte(body), &g); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if out := g.toOpenAI("gemini-3-pro", "chatcmpl-3", 1700000000); out.Choices[0].Message.Content != "正文" {
+		t.Fatalf("content = %q, want 正文", out.Choices[0].Message.Content)
+	}
+}
+
+func TestMissingSignatureUsesOfficialSentinel(t *testing.T) {
+	req := &openAIChatRequest{Messages: []openAIMessage{
+		{Role: "user", Content: rawJSON(`"列目录"`)},
+		{Role: "assistant", ToolCalls: []openAIToolCall{
+			{Id: "call_old", Type: "function", Function: openAIToolCallFuncArg{Name: "a", Arguments: `{}`}},
+			{Id: "call_old2", Type: "function", Function: openAIToolCallFuncArg{Name: "b", Arguments: `{}`}},
+		}},
+		{Role: "tool", ToolCallId: "call_old", Content: rawJSON(`"ok"`)},
+	}}
+	gem, err := buildGeminiRequest(req)
+	if err != nil {
+		t.Fatalf("buildGeminiRequest: %v", err)
+	}
+	var parts []geminiPart
+	for _, c := range gem.Contents {
+		if c.Role == "model" {
+			parts = c.Parts
+		}
+	}
+	if len(parts) != 2 || parts[0].FunctionCall == nil || parts[1].FunctionCall == nil {
+		t.Fatalf("model parts = %+v", parts)
+	}
+	// 旧会话里的 tool_call id 不带签名，必须补官方哨兵，否则整轮被 400 拒掉
+	if parts[0].ThoughtSignature != geminiSentinelSignature {
+		t.Fatalf("first part signature = %q", parts[0].ThoughtSignature)
+	}
+	// 其余 functionCall 不能带签名（带了上游也会 400）
+	if parts[1].ThoughtSignature != "" || parts[1].ThoughtSignatureSnake != "" {
+		t.Fatalf("second part should carry no signature: %+v", parts[1])
+	}
+}
+
+func TestOnlyFirstFunctionCallKeepsSignature(t *testing.T) {
+	sig1, sig2 := "sig-first", "sig-second"
+	req := &openAIChatRequest{Messages: []openAIMessage{
+		{Role: "user", Content: rawJSON(`"q"`)},
+		{Role: "assistant", ToolCalls: []openAIToolCall{
+			{Id: newToolCallId(sig1), Type: "function", Function: openAIToolCallFuncArg{Name: "a", Arguments: `{}`}},
+			{Id: newToolCallId(sig2), Type: "function", Function: openAIToolCallFuncArg{Name: "b", Arguments: `{}`}},
+		}},
+		{Role: "tool", ToolCallId: newToolCallId(sig1), Content: rawJSON(`"r"`)},
+	}}
+	gem, err := buildGeminiRequest(req)
+	if err != nil {
+		t.Fatalf("buildGeminiRequest: %v", err)
+	}
+	for _, c := range gem.Contents {
+		if c.Role != "model" {
+			continue
+		}
+		if c.Parts[0].ThoughtSignature != sig1 {
+			t.Fatalf("first = %q, want %q", c.Parts[0].ThoughtSignature, sig1)
+		}
+		if c.Parts[1].ThoughtSignature != "" {
+			t.Fatalf("second should be unsigned, got %q", c.Parts[1].ThoughtSignature)
+		}
+	}
+}
+
+func TestToolCallIdWithoutSignatureIsPlain(t *testing.T) {
+	id := newToolCallId("")
+	if !strings.HasPrefix(id, "call_") || strings.Contains(id, toolCallSigMarker) {
+		t.Fatalf("id = %q", id)
+	}
+	if toolCallSignature(id) != "" {
+		t.Fatal("plain id should carry no signature")
+	}
+	// 签名里有 base64 的花字符，编码后 id 必须还是 URL/ASCII 安全
+	if got := toolCallSignature(newToolCallId("a+b/c==")); got != "a+b/c==" {
+		t.Fatalf("round trip = %q", got)
+	}
+	// 客户端给的外来 id（不是我们生成的）必须安全返回空，不能 panic
+	if toolCallSignature("call_unknown") != "" || toolCallSignature("") != "" {
+		t.Fatal("foreign id should yield empty signature")
+	}
 }

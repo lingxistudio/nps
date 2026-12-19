@@ -2039,4 +2039,216 @@
 		<zh-CN>不想经过格式转换时，直接把官方 SDK 的 endpoint 指向下面这个地址，鉴权方式与本页其它入口一致。</zh-CN>
 		<en-US>To skip the format translation, point the official SDK at the URL below; it uses the same authentication as the other entries.</en-US>
 	</lang>
+	<lang id="word-aiag">
+		<zh-CN>Antigravity 账号（Google 登录）</zh-CN>
+		<en-US>Antigravity accounts (Google sign-in)</en-US>
+	</lang>
+	<lang id="word-aiagenabled">
+		<zh-CN>已启用</zh-CN>
+		<en-US>enabled</en-US>
+	</lang>
+	<lang id="word-aiagdisabled">
+		<zh-CN>未启用</zh-CN>
+		<en-US>disabled</en-US>
+	</lang>
+	<lang id="info-aiagdisabled">
+		<zh-CN>在 nps.conf 里加上 ai_proxy_antigravity=on 并重启 nps，这里就会出现登录入口。登录后请求走账号的 OAuth 令牌，不再需要 Gemini API key。</zh-CN>
+		<en-US>Add ai_proxy_antigravity=on to nps.conf and restart nps to get the sign-in entry. Once signed in, requests use the account OAuth token and no Gemini API key is needed.</en-US>
+	</lang>
+	<lang id="info-aiagintro">
+		<zh-CN>登录 Google 账号后，本代理可直连 Antigravity 上游（cloudcode-pa v1internal）：客户端仍用同一个 OpenAI 入口与同一个令牌，模型名可填 gemini-3.x / claude-*，登录时已自动拉到账号可用清单。</zh-CN>
+		<en-US>After signing in with a Google account this proxy talks to the Antigravity upstream directly (cloudcode-pa v1internal): clients keep the same OpenAI entry and token, and model names accept gemini-3.x / claude-* — the account model list is fetched at sign-in.</en-US>
+	</lang>
+	<lang id="word-aiagaccounts">
+		<zh-CN>已登录账号</zh-CN>
+		<en-US>Signed-in accounts</en-US>
+	</lang>
+	<lang id="word-aiagemail">
+		<zh-CN>邮箱</zh-CN>
+		<en-US>Email</en-US>
+	</lang>
+	<lang id="word-aiagproject">
+		<zh-CN>项目</zh-CN>
+		<en-US>Project</en-US>
+	</lang>
+	<lang id="word-aiagtier">
+		<zh-CN>订阅档位</zh-CN>
+		<en-US>Tier</en-US>
+	</lang>
+	<lang id="word-aiagmodels">
+		<zh-CN>可用模型</zh-CN>
+		<en-US>Models</en-US>
+	</lang>
+	<lang id="word-aiagadded">
+		<zh-CN>添加时间</zh-CN>
+		<en-US>Added</en-US>
+	</lang>
+	<lang id="word-aiagaction">
+		<zh-CN>操作</zh-CN>
+		<en-US>Action</en-US>
+	</lang>
+	<lang id="word-aiaglogin">
+		<zh-CN>登录 Google 账号</zh-CN>
+		<en-US>Sign in with Google</en-US>
+	</lang>
+	<lang id="word-aiagloginbtn">
+		<zh-CN>一键登录</zh-CN>
+		<en-US>Sign in</en-US>
+	</lang>
+	<lang id="word-aiagpaste">
+		<zh-CN>回调地址或授权码</zh-CN>
+		<en-US>Callback URL or code</en-US>
+	</lang>
+	<lang id="word-aiagpastebtn">
+		<zh-CN>完成登录</zh-CN>
+		<en-US>Finish sign-in</en-US>
+	</lang>
+	<lang id="word-aiagremove">
+		<zh-CN>删除</zh-CN>
+		<en-US>Remove</en-US>
+	</lang>
+	<lang id="word-aiagnoaccount">
+		<zh-CN>还没有登录任何账号。</zh-CN>
+		<en-US>No account is signed in yet.</en-US>
+	</lang>
+	<lang id="info-aiaglogin">
+		<zh-CN>点「一键登录」会在新窗口打开 Google 授权页；授权后浏览器跳到 http://localhost:14540/oauth-callback。若 nps 就在本机，回调会自动完成；若 nps 在服务器上，页面会显示打不开，这时把地址栏里那一整条地址复制回来粘贴即可（也可以转用 SSH 端口转发 14540）。</zh-CN>
+		<en-US>Sign in opens the Google consent page in a new window; after consent the browser lands on http://localhost:14540/oauth-callback. If nps runs on this machine the callback completes by itself; if nps is on a server the page will fail to load — copy the whole URL from the address bar and paste it here (or forward port 14540 over SSH).</en-US>
+	</lang>
+	<lang id="word-aiauthsetting">
+		<zh-CN>访问凭据</zh-CN>
+		<en-US>Access credentials</en-US>
+	</lang>
+	<lang id="info-aiauthhint">
+		<zh-CN>保存后立即生效，不需要重启 nps</zh-CN>
+		<en-US>Takes effect immediately, no restart needed</en-US>
+	</lang>
+	<lang id="word-aikey">
+		<zh-CN>Gemini API Key（上游）</zh-CN>
+		<en-US>Gemini API Key (upstream)</en-US>
+	</lang>
+	<lang id="word-aitoken">
+		<zh-CN>客户端令牌（下游）</zh-CN>
+		<en-US>Client token (downstream)</en-US>
+	</lang>
+	<lang id="word-aiclear">
+		<zh-CN>清除已设置的值</zh-CN>
+		<en-US>Clear the configured value</en-US>
+	</lang>
+	<lang id="word-aiallowip">
+		<zh-CN>来源 IP 白名单</zh-CN>
+		<en-US>Allowed source IPs</en-US>
+	</lang>
+	<lang id="info-aiallowip">
+		<zh-CN>留空表示不限制；多个用逗号分隔，支持 CIDR</zh-CN>
+		<en-US>Leave empty for no restriction; comma separated, CIDR allowed</en-US>
+	</lang>
+	<lang id="word-aisave">
+		<zh-CN>保存</zh-CN>
+		<en-US>Save</en-US>
+	</lang>
+	<lang id="word-aiaglogon">
+		<zh-CN>已登录</zh-CN>
+		<en-US>Signed in</en-US>
+	</lang>
+	<lang id="word-aiagacccount">
+		<zh-CN>个账号</zh-CN>
+		<en-US>account(s)</en-US>
+	</lang>
+	<lang id="word-aiagmodelcount">
+		<zh-CN>可用模型</zh-CN>
+		<en-US>Available models</en-US>
+	</lang>
+	<lang id="word-aiagusable">
+		<zh-CN>直接可用</zh-CN>
+		<en-US>usable</en-US>
+	</lang>
+	<lang id="word-aiagmodelserr">
+		<zh-CN>上次获取模型清单失败：</zh-CN>
+		<en-US>Last model list fetch failed:</en-US>
+	</lang>
+	<lang id="word-aiagrefreshbtn">
+		<zh-CN>刷新模型</zh-CN>
+		<en-US>Refresh models</en-US>
+	</lang>
+	<lang id="word-aiagstatus">
+		<zh-CN>登录状态</zh-CN>
+		<en-US>Status</en-US>
+	</lang>
+	<lang id="word-aiagstok">
+		<zh-CN>正常</zh-CN>
+		<en-US>Active</en-US>
+	</lang>
+	<lang id="word-aiagstrefresh">
+		<zh-CN>令牌待刷新</zh-CN>
+		<en-US>Token refresh</en-US>
+	</lang>
+	<lang id="word-aiagstincomplete">
+		<zh-CN>缺 project</zh-CN>
+		<en-US>No project</en-US>
+	</lang>
+	<lang id="word-aiagstblocked">
+		<zh-CN>被 Google 拒绝</zh-CN>
+		<en-US>Rejected by Google</en-US>
+	</lang>
+	<lang id="word-aiagreset">
+		<zh-CN>重新检查账号</zh-CN>
+		<en-US>Recheck accounts</en-US>
+	</lang>
+	<lang id="info-aiagblocked">
+		<zh-CN>上游明确拒绝了这个账号（例如要求完成账号验证），刷新令牌没有用：请求会自动换用其它账号；全部被拒时会直接告诉客户端是账号问题。Google 侧处理完后点「重新检查账号」立刻重试，不必等 10 分钟冷却。</zh-CN>
+		<en-US>Google rejected the account itself (for example it asks for account verification) and refreshing the token cannot fix it: requests switch to another account automatically, and when every account is rejected the client gets told it is an account problem. After fixing it on Google side click Recheck accounts to retry immediately instead of waiting out the 10 minute cooldown.</en-US>
+	</lang>
+	<lang id="word-aikeys">
+		<zh-CN>下游 API Key</zh-CN>
+		<en-US>Downstream API keys</en-US>
+	</lang>
+	<lang id="info-aikeys">
+		<zh-CN>一个客户端发一把 Key，可单独停用与查看调用次数；与上面的共享令牌并存，任意一个有效即可访问。客户端把它填进 api_key / Authorization: Bearer，上游凭据仍由本机提供。表里有 key（即使全部停用）或配了共享令牌时就会校验凭据；把 key 全部删除且未设令牌时不再校验。</zh-CN>
+		<en-US>One key per client so each can be paused or counted separately; they coexist with the shared token above and any valid one grants access. Clients put it in api_key / Authorization: Bearer, while the upstream credential stays on this server. Credentials are required whenever the list has entries (even all disabled) or a shared token is set; removing every key without a token turns the check off again.</en-US>
+	</lang>
+	<lang id="word-aikeysauthon">
+		<zh-CN>已要求凭据</zh-CN>
+		<en-US>Auth required</en-US>
+	</lang>
+	<lang id="word-aikeysauthoff">
+		<zh-CN>未要求凭据</zh-CN>
+		<en-US>Auth off</en-US>
+	</lang>
+	<lang id="word-aiaddkey">
+		<zh-CN>新增 Key</zh-CN>
+		<en-US>Add key</en-US>
+	</lang>
+	<lang id="word-aikeyname">
+		<zh-CN>名称</zh-CN>
+		<en-US>Name</en-US>
+	</lang>
+	<lang id="word-aikeyvalue">
+		<zh-CN>Key</zh-CN>
+		<en-US>Key</en-US>
+	</lang>
+	<lang id="word-aikeystate">
+		<zh-CN>状态</zh-CN>
+		<en-US>State</en-US>
+	</lang>
+	<lang id="word-aikeyreq">
+		<zh-CN>调用次数</zh-CN>
+		<en-US>Requests</en-US>
+	</lang>
+	<lang id="word-aikeylast">
+		<zh-CN>最后使用</zh-CN>
+		<en-US>Last used</en-US>
+	</lang>
+	<lang id="word-aikeydisable">
+		<zh-CN>停用</zh-CN>
+		<en-US>Disable</en-US>
+	</lang>
+	<lang id="word-aikeyenable">
+		<zh-CN>启用</zh-CN>
+		<en-US>Enable</en-US>
+	</lang>
+	<lang id="word-ainokey">
+		<zh-CN>还没有 API Key</zh-CN>
+		<en-US>No API key yet</en-US>
+	</lang>
 </content>

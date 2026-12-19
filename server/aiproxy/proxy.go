@@ -51,11 +51,26 @@ func setCurrent(p *Proxy) {
 	currentMu.Unlock()
 }
 
+// proxyAuth 是可以在后台热改的三项访问控制。单独放一处而不是改 p.cfg，
+// 避免热更新与请求路径读同一份 Config 出现数据竞争。
+type proxyAuth struct {
+	key   string
+	token string
+	allow *common.IPList
+}
+
 type Proxy struct {
 	cfg    Config
 	stats  *Stats
 	allow  *common.IPList
 	client *http.Client
+	// ag 是已登录的 Antigravity 账号管理；为 nil 表示这条路没启用
+	ag *AgManager
+	// keys 是下游 API Key 表（多 key 管理）；为 nil 表示未启用该功能
+	keys *KeyManager
+
+	authMu sync.RWMutex
+	auth   proxyAuth
 
 	modelsMu  sync.Mutex
 	models    []openAIModelCard
@@ -79,22 +94,49 @@ func New(cfg Config) *Proxy {
 		ForceAttemptHTTP2:     true,
 	}
 	return &Proxy{
-		cfg:     cfg,
-		stats:   NewStats(recentLimit),
-		allow:   common.NewIPList(cfg.AllowIP),
-		client:  &http.Client{Transport: transport},
+		cfg:    cfg,
+		stats:  NewStats(recentLimit),
+		client: &http.Client{Transport: transport},
+		ag:     GetAntigravity(),
+		keys:   GetKeyManager(),
+		auth: proxyAuth{
+			key:   cfg.Key,
+			token: cfg.Token,
+			allow: common.NewIPList(cfg.AllowIP),
+		},
 		started: time.Now(),
 	}
 }
 
+// authState 读出当前生效的上游 key、客户端令牌与来源白名单
+func (p *Proxy) authState() (key, token string, allow *common.IPList) {
+	p.authMu.RLock()
+	defer p.authMu.RUnlock()
+	return p.auth.key, p.auth.token, p.auth.allow
+}
+
+// UpdateAuth 热更新上游 Gemini key、客户端令牌与来源白名单，不需要重启 nps。
+// 空字符串表示清掉该项（例如改用 Antigravity 账号后把 ai_proxy_key 留空）。
+func (p *Proxy) UpdateAuth(key, token, allowIP string) {
+	p.authMu.Lock()
+	p.auth = proxyAuth{
+		key:   strings.TrimSpace(key),
+		token: strings.TrimSpace(token),
+		allow: common.NewIPList(allowIP),
+	}
+	p.authMu.Unlock()
+}
+
 // Config 返回实际生效的配置（key 已脱敏，可以安全地给页面用）
 func (p *Proxy) Config() Config {
+	key, token, _ := p.authState()
 	c := p.cfg
+	c.Key, c.Token = key, token
 	if c.Key != "" {
-		c.Key = maskKey(c.Key)
+		c.Key = MaskKey(c.Key)
 	}
 	if c.Token != "" {
-		c.Token = maskKey(c.Token)
+		c.Token = MaskKey(c.Token)
 	}
 	return c
 }
@@ -116,12 +158,14 @@ func (p *Proxy) Upstream() string {
 
 // HasKey 表示是否配置了上游 key
 func (p *Proxy) HasKey() bool {
-	return p.cfg.Key != ""
+	key, _, _ := p.authState()
+	return key != ""
 }
 
 // HasToken 表示是否要求下游出示令牌
 func (p *Proxy) HasToken() bool {
-	return p.cfg.Token != ""
+	_, token, _ := p.authState()
+	return token != ""
 }
 
 // ListenAddr 返回实际监听地址，管理页拼 base_url 用
@@ -213,38 +257,78 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // authorize 依次做来源校验、令牌校验，并取出上游 key。
 // 返回的 key 为空表示客户端必须自己在请求头里带 Gemini key。
+//
+// 下游凭据有两个来源，是「或」的关系：ai_proxy_token（单个共享令牌）与
+// API Key 管理里启用的 key（多把、可单独停用）。配了其中任何一个，
+// 请求就必须带有效凭据；都没配时保持原来的行为。
 func (p *Proxy) authorize(r *http.Request, w http.ResponseWriter) (string, bool) {
+	key, token, allow := p.authState()
 	ip := clientIP(r)
-	if !p.allow.Empty() && !p.allow.Contains(ip) {
+	if !allow.Empty() && !allow.Contains(ip) {
 		writeOpenAIError(w, http.StatusForbidden, "source address is not allowed, check ai_proxy_allow_ip", "permission_error", "ip_not_allowed")
 		return "", false
 	}
-	if p.cfg.Token != "" {
-		token := bearerToken(r)
-		if subtle.ConstantTimeCompare([]byte(token), []byte(p.cfg.Token)) != 1 {
-			writeOpenAIError(w, http.StatusUnauthorized, "invalid api key, send it as 'Authorization: Bearer <ai_proxy_token>'", "authentication_error", "invalid_api_key")
+
+	presented := bearerToken(r)
+	keys := p.keys
+	// 只要配了共享令牌或 key 表里还有条目（哪怕全被停用）就必须出示有效凭据：
+	// 否则把最后一把 key 停用后代理会变成不校验，反而比停用前更开放。
+	if token != "" || (keys != nil && keys.Count() > 0) {
+		byToken := token != "" && subtle.ConstantTimeCompare([]byte(presented), []byte(token)) == 1
+		byKey := keys != nil && keys.Verify(presented)
+		if !byToken && !byKey {
+			writeOpenAIError(w, http.StatusUnauthorized,
+				"invalid api key, send it as 'Authorization: Bearer <key>' (ai_proxy_token, or a key created on the AI proxy page)",
+				"authentication_error", "invalid_api_key")
 			return "", false
 		}
+		if byKey {
+			keys.Touch(presented)
+		}
+		// 已确认这是本服务的凭据，后面不能再当上游 Gemini key 用
+		presented = ""
 	}
-	if p.cfg.Key != "" {
-		return p.cfg.Key, true
+	if key != "" {
+		return key, true
 	}
-	// 没配上游 key 时允许透传客户端自带的 Gemini key，
-	// 但令牌校验开启时这个头已经被占用，配置校验阶段已经拒绝了这种组合。
+	// 没配上游 key 时允许透传客户端自带的 Gemini key：
+	// 客户端用 x-api-key 传本服务的令牌、用 x-goog-api-key 传 Gemini key 就不会撞头；
+	// 登录了 Antigravity 账号的话下面直接放行，两个都不用配。
 	if k := strings.TrimSpace(r.Header.Get("x-goog-api-key")); k != "" {
 		return k, true
 	}
-	if t := bearerToken(r); t != "" && p.cfg.Token == "" {
-		return t, true
+	if presented != "" && token == "" {
+		return presented, true
 	}
 	// 原生 Gemini 客户端常用 ?key=... 传 key（curl 示例、部分 SDK 版本），
 	// 这条兜底要放在令牌校验之后：带了 token 配置时仍然必须先过令牌。
 	if k := strings.TrimSpace(r.URL.Query().Get("key")); k != "" {
 		return k, true
 	}
+	if p.useAntigravity() {
+		// 登录了 Antigravity 账号就不需要 Gemini key：请求会走账号的 OAuth token
+		return "", true
+	}
 	writeOpenAIError(w, http.StatusUnauthorized,
-		"no upstream Gemini key: set ai_proxy_key in nps.conf, or send the Gemini key in the x-goog-api-key header", "authentication_error", "missing_upstream_key")
+		"no upstream Gemini key: set ai_proxy_key in nps.conf, or send the Gemini key in the x-goog-api-key header, or log in a Google account on the AI proxy page", "authentication_error", "missing_upstream_key")
 	return "", false
+}
+
+// useAntigravity 表示这次请求能否走 Antigravity 账号那条路上游
+func (p *Proxy) useAntigravity() bool {
+	return p.ag != nil && p.ag.Ready()
+}
+
+// resolveModelName 合并两条上游的模型解析：
+// 有 Antigravity 账号时先按账号的模型清单匹配（gemini-3.* / claude-*），
+// 认不出来才退回 Gemini 的别名表。
+func (p *Proxy) resolveModelName(name string) string {
+	if p.useAntigravity() {
+		if m := p.ag.ResolveModel(name); m != "" {
+			return m
+		}
+	}
+	return p.cfg.resolveModel(name)
 }
 
 // handleChat 处理 OpenAI 格式的对话请求
@@ -272,7 +356,7 @@ func (p *Proxy) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeOpenAIError(w, http.StatusBadRequest, "malformed JSON body: "+err.Error(), "invalid_request_error", "")
 		return
 	}
-	model := p.cfg.resolveModel(req.Model)
+	model := p.resolveModelName(req.Model)
 	gem, err := buildGeminiRequest(&req)
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, err.Error(), "invalid_request_error", "")
@@ -299,10 +383,9 @@ func (p *Proxy) handleChat(w http.ResponseWriter, r *http.Request) {
 func (p *Proxy) completeChat(w http.ResponseWriter, r *http.Request, model, key string, payload []byte, rec *Record) {
 	ctx, cancel := context.WithTimeout(r.Context(), p.cfg.Timeout)
 	defer cancel()
-	resp, err := p.upstream(ctx, http.MethodPost, "/models/"+model+":generateContent", key, payload)
+	resp, err := p.callModel(ctx, model, key, payload, false)
 	if err != nil {
-		p.stats.Finish(rec, http.StatusBadGateway, err.Error())
-		writeOpenAIError(w, http.StatusBadGateway, "upstream request failed: "+err.Error(), "server_error", "")
+		p.writeCallError(w, rec, err)
 		return
 	}
 	defer resp.Body.Close()
@@ -319,7 +402,9 @@ func (p *Proxy) completeChat(w http.ResponseWriter, r *http.Request, model, key 
 		return
 	}
 	var g geminiResponse
-	if err := json.Unmarshal(raw, &g); err != nil {
+	// Antigravity 的响应外面还包一层 {"response": ...}，Gemini 官方没有这层，
+	// unwrapAgResponse 对两种形态都成立
+	if err := json.Unmarshal(unwrapAgResponse(raw), &g); err != nil {
 		p.stats.Finish(rec, http.StatusBadGateway, "malformed upstream response")
 		writeOpenAIError(w, http.StatusBadGateway, "malformed upstream response: "+err.Error(), "server_error", "")
 		return
@@ -333,10 +418,9 @@ func (p *Proxy) completeChat(w http.ResponseWriter, r *http.Request, model, key 
 
 // streamChat 处理流式请求：把 Gemini 的 SSE 逐块改写成 OpenAI 的 chunk
 func (p *Proxy) streamChat(w http.ResponseWriter, r *http.Request, model, key string, payload []byte, rec *Record, opts *openAIStreamOptions) {
-	resp, err := p.upstream(r.Context(), http.MethodPost, "/models/"+model+":streamGenerateContent?alt=sse", key, payload)
+	resp, err := p.callModel(r.Context(), model, key, payload, true)
 	if err != nil {
-		p.stats.Finish(rec, http.StatusBadGateway, err.Error())
-		writeOpenAIError(w, http.StatusBadGateway, "upstream request failed: "+err.Error(), "server_error", "")
+		p.writeCallError(w, rec, err)
 		return
 	}
 	defer resp.Body.Close()
@@ -369,6 +453,10 @@ func (p *Proxy) streamChat(w http.ResponseWriter, r *http.Request, model, key st
 		completes int
 		hasTool   bool
 		writeErr  error
+		// 签名可能比 functionCall 先到（挂在文本或思考 part 上），暂存给下一个工具调用；
+		// 一个工具轮只带一个签名，发过就不再给后续 tool_call 捎带
+		pendingSig  string
+		sigAssigned bool
 	)
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 32<<10), 4<<20)
@@ -383,7 +471,7 @@ func (p *Proxy) streamChat(w http.ResponseWriter, r *http.Request, model, key st
 			continue
 		}
 		var chunk geminiResponse
-		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+		if err := json.Unmarshal(unwrapAgResponse([]byte(data)), &chunk); err != nil {
 			// 单块解析失败不终止整条流：丢掉这一块比让用户重新生成便宜
 			continue
 		}
@@ -398,7 +486,10 @@ func (p *Proxy) streamChat(w http.ResponseWriter, r *http.Request, model, key st
 				finish = cand.FinishReason
 			}
 			for _, part := range cand.Content.Parts {
-				if part.Text != "" {
+				if s := part.signature(); s != "" {
+					pendingSig = s
+				}
+				if part.Text != "" && !part.Thought {
 					if writeErr = writeSSEChunk(w, flusher, &openAIChoice{Index: 0, Delta: &openAIMsg{Role: "assistant", Content: part.Text}}, id, model, created); writeErr != nil {
 						break
 					}
@@ -409,8 +500,20 @@ func (p *Proxy) streamChat(w http.ResponseWriter, r *http.Request, model, key st
 					if args == "" {
 						args = "{}"
 					}
+					// 签名编进 id 带给客户端，工具轮回来时再还原到 part 上
+					sig := ""
+					if !sigAssigned {
+						sig = part.signature()
+						if sig == "" {
+							sig = pendingSig
+						}
+						if sig != "" {
+							sigAssigned = true
+							pendingSig = ""
+						}
+					}
 					delta := &openAIMsg{Role: "assistant", ToolCalls: []openAIToolCall{{
-						Id:       "call_" + randomHex(9),
+						Id:       newToolCallId(sig),
 						Type:     "function",
 						Function: openAIToolCallFuncArg{Name: part.FunctionCall.Name, Arguments: args},
 					}}}
@@ -477,6 +580,24 @@ func (p *Proxy) handleModels(w http.ResponseWriter, r *http.Request) {
 // listModels 拉上游模型列表并缓存；上游不可用时退回内置别名表，
 // 保证客户端在断网 / key 失效时仍能把界面渲染出来。
 func (p *Proxy) listModels(ctx context.Context, key string) ([]openAIModelCard, error) {
+	// Antigravity 账号登录时就把模型清单存下来了，直接用它，不再去打 Gemini 的 /models
+	if p.useAntigravity() {
+		names := p.ag.Models()
+		if len(names) == 0 {
+			// 登录时没拉到清单（网络抖动或上游改版）就在这里补一次；
+			// EnsureModels 自带一分钟冷却，不会被客户端每次 /v1/models 打穿
+			if fresh, err := p.ag.EnsureModels(); err == nil && len(fresh) > 0 {
+				names = fresh
+			}
+		}
+		if len(names) > 0 {
+			out := make([]openAIModelCard, 0, len(names))
+			for _, id := range names {
+				out = append(out, openAIModelCard{Id: id, Object: "model", Created: p.started.Unix(), OwnedBy: "google"})
+			}
+			return out, nil
+		}
+	}
 	p.modelsMu.Lock()
 	defer p.modelsMu.Unlock()
 	if len(p.models) > 0 && time.Since(p.modelsAt) < modelsCacheTTL {
@@ -645,6 +766,23 @@ func isEventStream(h http.Header) bool {
 	return strings.Contains(strings.ToLower(h.Get("Content-Type")), "text/event-stream")
 }
 
+// callModel 按当前可用的上游发一次推理请求：
+// 有 Antigravity 账号就走 v1internal 信封（不需要 Gemini key），
+// 否则走 Gemini 官方端点。两条路的响应都交给上层统一解包。
+func (p *Proxy) callModel(ctx context.Context, model, key string, payload []byte, stream bool) (*http.Response, error) {
+	if p.useAntigravity() {
+		resp, err := p.ag.Call(ctx, model, payload, stream)
+		if err != nil {
+			return nil, err
+		}
+		return resp, nil
+	}
+	if stream {
+		return p.upstream(ctx, http.MethodPost, "/models/"+model+":streamGenerateContent?alt=sse", key, payload)
+	}
+	return p.upstream(ctx, http.MethodPost, "/models/"+model+":generateContent", key, payload)
+}
+
 // upstream 发一次上游请求。path 以 / 开头，例如 /models/x:generateContent。
 func (p *Proxy) upstream(ctx context.Context, method, path, key string, body []byte) (*http.Response, error) {
 	var reader io.Reader
@@ -726,6 +864,28 @@ func writeOpenAIError(w http.ResponseWriter, status int, message, typ, code stri
 	}})
 }
 
+// writeCallError 把上游调用失败翻译成客户端能看懂的 OpenAI 错误。
+// 账号被 Google 拒要单独报：客户端把 401/403 一律显示成「API Key 无效」，
+// 而这时客户端的 key 是好的，问题在上游账号，用 502 + 单独的错误码说清楚。
+func (p *Proxy) writeCallError(w http.ResponseWriter, rec *Record, err error) {
+	var blocked *agBlockedError
+	if errors.As(err, &blocked) {
+		msg := "Google rejected the signed-in Antigravity account"
+		if blocked.Email != "" {
+			msg += " " + blocked.Email
+		}
+		if blocked.Hint != "" {
+			msg += ": " + blocked.Hint
+		}
+		msg += " Sign in another Google account on the AI proxy page, or recheck accounts after finishing the verification."
+		p.stats.Finish(rec, http.StatusBadGateway, msg)
+		writeOpenAIError(w, http.StatusBadGateway, msg, "upstream_error", agBlockedCode)
+		return
+	}
+	p.stats.Finish(rec, http.StatusBadGateway, err.Error())
+	writeOpenAIError(w, http.StatusBadGateway, "upstream request failed: "+err.Error(), "server_error", "")
+}
+
 // upstreamError 从上游错误体里取出可读的 message
 func upstreamError(raw []byte, status int) string {
 	var body struct {
@@ -784,8 +944,8 @@ func clientIP(r *http.Request) net.IP {
 	return ip
 }
 
-// maskKey 只保留头尾各 4 位，页面展示用
-func maskKey(k string) string {
+// MaskKey 只保留头尾各 4 位，页面展示用
+func MaskKey(k string) string {
 	if len(k) <= 8 {
 		return strings.Repeat("*", len(k))
 	}

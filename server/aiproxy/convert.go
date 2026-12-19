@@ -139,6 +139,20 @@ type geminiPart struct {
 	InlineData       *geminiInlineData `json:"inlineData,omitempty"`
 	FunctionCall     *geminiFuncCall   `json:"functionCall,omitempty"`
 	FunctionResponse *geminiFuncResp   `json:"functionResponse,omitempty"`
+	// ThoughtSignature 是 Gemini 3 的思考签名。上游要求把历史里 functionCall part
+	// 的签名原样带回，缺一个就回 400；Thought 为 true 的 part 是思考过程，不能当正文输出。
+	ThoughtSignature string `json:"thoughtSignature,omitempty"`
+	// 个别上游版本用 snake_case 回这个字段，接住它才能不把签名丢掉
+	ThoughtSignatureSnake string `json:"thought_signature,omitempty"`
+	Thought               bool   `json:"thought,omitempty"`
+}
+
+// signature 取签名，两种字段名都认
+func (p geminiPart) signature() string {
+	if p.ThoughtSignature != "" {
+		return p.ThoughtSignature
+	}
+	return p.ThoughtSignatureSnake
 }
 
 type geminiInlineData struct {
@@ -242,7 +256,16 @@ func buildGeminiRequest(req *openAIChatRequest) (*geminiRequest, error) {
 			} else if text != "" {
 				parts = append(parts, geminiPart{Text: text})
 			}
+			// 一轮里的思考签名只认一个，而且只能落在首个 functionCall part 上：
+			// 其余 part 必须缺席，否则上游照样 400。
+			turnSig := ""
 			for _, call := range m.ToolCalls {
+				if s := toolCallSignature(call.Id); s != "" {
+					turnSig = s
+					break
+				}
+			}
+			for i, call := range m.ToolCalls {
 				args := json.RawMessage(call.Function.Arguments)
 				if len(args) == 0 {
 					args = json.RawMessage("{}")
@@ -251,9 +274,17 @@ func buildGeminiRequest(req *openAIChatRequest) (*geminiRequest, error) {
 					args = json.RawMessage("{}")
 				}
 				toolCallNames[call.Id] = call.Function.Name
-				parts = append(parts, geminiPart{
-					FunctionCall: &geminiFuncCall{Name: call.Function.Name, Args: args},
-				})
+				part := geminiPart{FunctionCall: &geminiFuncCall{Name: call.Function.Name, Args: args}}
+				if i == 0 {
+					// 客户端没带回签名（会话由旧版代理产生、或客户端丢了这个 id）时补官方哨兵，
+					// 上游认这个占位值，只是效果可能打点折扣，总好过整轮 400
+					if turnSig != "" {
+						part.ThoughtSignature = turnSig
+					} else {
+						part.ThoughtSignature = geminiSentinelSignature
+					}
+				}
+				parts = append(parts, part)
 			}
 			if len(parts) == 0 {
 				continue
@@ -600,9 +631,13 @@ func (g *geminiResponse) toOpenAI(model, id string, created int64) *openAIChatRe
 		return resp
 	}
 	cand := g.Candidates[0]
+	// 一个工具轮里签名只能挂一个，且必须落在首个 functionCall 上。上游有时把签名
+	// 放在文本或思考 part 上（模型先说话或思考、再调工具），OpenAI 的文本没地方放它，
+	// 所以整轮只取一个签名，交给本轮第一个 tool_call
+	roundSig := turnSignature(cand.Content.Parts)
 	var text strings.Builder
 	for _, p := range cand.Content.Parts {
-		if p.Text != "" {
+		if p.Text != "" && !p.Thought {
 			text.WriteString(p.Text)
 		}
 		if p.FunctionCall != nil {
@@ -610,8 +645,12 @@ func (g *geminiResponse) toOpenAI(model, id string, created int64) *openAIChatRe
 			if args == "" {
 				args = "{}"
 			}
+			sig := ""
+			if len(msg.ToolCalls) == 0 {
+				sig = roundSig
+			}
 			msg.ToolCalls = append(msg.ToolCalls, openAIToolCall{
-				Id:   "call_" + randomHex(9),
+				Id:   newToolCallId(sig),
 				Type: "function",
 				Function: openAIToolCallFuncArg{
 					Name:      p.FunctionCall.Name,
@@ -632,4 +671,54 @@ func randomHex(n int) string {
 		return "0"
 	}
 	return hex.EncodeToString(buf)
+}
+
+// toolCallSigMarker 把 Gemini 的思考签名夹带在 OpenAI 的 tool_call id 里。
+// OpenAI 协议没有签名这个字段，而 Gemini 3 要求历史里的 functionCall part 原样
+// 带回签名，否则直接 400（missing thought_signature）。客户端的约定是 tool_call_id
+// 原样回传，所以签名编进 id 是最稳的载体：不用改客户端，也不怕 nps 重启丢缓存。
+const toolCallSigMarker = "_ts_"
+
+// newToolCallId 生成 tool_call id，有签名时一并编进去
+func newToolCallId(sig string) string {
+	id := "call_" + randomHex(9)
+	if sig == "" {
+		return id
+	}
+	return id + toolCallSigMarker + base64.RawURLEncoding.EncodeToString([]byte(sig))
+}
+
+// toolCallSignature 从客户端回传的 id 里取回签名，没有或解不开就返回空
+func toolCallSignature(id string) string {
+	i := strings.Index(id, toolCallSigMarker)
+	if i < 0 {
+		return ""
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(id[i+len(toolCallSigMarker):])
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// geminiSentinelSignature 是 Google 官方的占位签名：历史里确实拿不到签名时填它，
+// 上游会跳过验签（效果可能打点折扣），总好过整个请求被 400 拒掉。
+const geminiSentinelSignature = "skip_thought_signature_validator"
+
+// turnSignature 取一轮 parts 的签名：优先 functionCall part 自带的那一个，
+// 其次才是文本 / 思考 part 上的——官方规范要求签名必须落在函数调用上。
+func turnSignature(parts []geminiPart) string {
+	for _, p := range parts {
+		if p.FunctionCall != nil {
+			if s := p.signature(); s != "" {
+				return s
+			}
+		}
+	}
+	for _, p := range parts {
+		if s := p.signature(); s != "" {
+			return s
+		}
+	}
+	return ""
 }

@@ -74,6 +74,11 @@ func Init() {
 		beego.Router("/vpn/service/deploy/status", &controllers.VpnController{}, "get:ServiceDeployStatus")
 		beego.AutoRouter(&controllers.AiController{})
 	}
+	// 下游 API Key 表先载入：代理构造时要拿到它做鉴权
+	aiproxy.StartKeysFromConfig()
+	// Antigravity 账号先载入：AI 反代构造时要拿到账号管理，
+	// 有账号的请求就不再需要 ai_proxy_key。
+	aiproxy.StartAntigravityFromConfig()
 	// AI 反代起在独立端口，挂在 web 端口之外；未配置 ai_proxy_port 时什么都不做。
 	// 端口被占用只打日志，不影响后台与隧道。
 	aiproxy.StartFromConfig()

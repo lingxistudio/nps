@@ -80,13 +80,10 @@ func (c Config) validate() error {
 	} else if port, err := strconv.Atoi(portStr); err != nil || port <= 0 || port > 65535 {
 		return fmt.Errorf("ai_proxy_port=%s has an invalid port", c.Addr)
 	}
-	if c.Key == "" {
-		// 没有上游 key 也能跑：客户端可以在 Authorization 头里自带，
-		// 但那时 Token 校验会与透传冲突，启动时就讲清楚。
-		if c.Token != "" {
-			return fmt.Errorf("ai_proxy_token is set but ai_proxy_key is empty: the client token and the upstream key share the Authorization header, so configure ai_proxy_key as well")
-		}
-	}
+	// key 为空是合法配置：
+	//   - 登录了 Antigravity 账号时上游凭据来自账号的 OAuth，不需要 Gemini key；
+	//   - 没有账号时客户端可以自带 Gemini key（x-goog-api-key），
+	//     这时用 x-api-key 传本服务的令牌，两者不在同一个请求头上，不会互相挤掉。
 	if !strings.HasPrefix(c.Upstream, "http://") && !strings.HasPrefix(c.Upstream, "https://") {
 		return fmt.Errorf("ai_proxy_upstream=%s must start with http:// or https://", c.Upstream)
 	}
